@@ -11,7 +11,7 @@
  * Paper trading only – no real money, no broker connection.
  */
 'use strict';
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const E = require('../app/web/engine.js');
 const ALL_MARKETS = require('./markets.js');
 // which countries to trade: chosen in the web page (moli-data/settings.json), or MOLI_MARKETS=india,usa,… ; default all
@@ -51,12 +51,43 @@ const FILES = {
   lessons: ['lessons.txt', ['time_utc', 'market', 'lesson', 'bucket', 'trades', 'avg_return_pct', 'win_pct']],
   errors: ['errors.txt', ['time_utc', 'where', 'message']],
 };
-FILES.tTrades[1] = FILES.trades[1]; FILES.tMistakes[1] = FILES.mistakes[1]; FILES.tPreds[1] = FILES.results[1];
-const clean = (v) => (v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : typeof v === 'number' ? String(Math.round(v * 10000) / 10000) : String(v).replace(/[\t\r\n]+/g, ' '));
+// training files: same columns, but a short run number instead of the time on every line (smaller files; the time of each
+// run is in training_runs.txt)
+const asRun = (head) => ['run', ...head.slice(1)];
+FILES.tTrades[1] = asRun(FILES.trades[1]); FILES.tMistakes[1] = asRun(FILES.mistakes[1]); FILES.tPreds[1] = asRun(FILES.results[1]);
+FILES.tRuns[1] = ['run', ...FILES.tRuns[1]];
+let curRun = 0; // set by each training job
+/** Numbers with only the digits that matter (big prices 2 decimals, small ones a few more) – keeps the files small. */
+function short(v) {
+  const a = Math.abs(v), dp = a >= 1000 ? 1 : a >= 100 ? 2 : a >= 1 ? 3 : 4;
+  return String(+v.toFixed(dp));
+}
+const clean = (v) => (v == null || (typeof v === 'number' && !Number.isFinite(v)) ? '' : typeof v === 'number' ? short(v) : String(v).replace(/[\t\r\n]+/g, ' '));
+const ROTATE_MB = +(process.env.MOLI_ROTATE_MB || 20); let recWrites = 0, ROTATE_MB_NOW = ROTATE_MB;
+/**
+ * When a record file passes ROTATE_MB it is compressed into moli-data/archive/<name>-<date>.txt.gz (still plain text
+ * inside, ~10× smaller; open with 7-Zip, or `gzip -d`) and a fresh file starts with the same header.
+ */
+function rotate(f, head, why) {
+  const p = path.join(DATA, f); let size = 0; try { size = fs.statSync(p).size; } catch (e) { return; }
+  if (size < ROTATE_MB_NOW * 1048576 || size === 0) return;
+  const dir = path.join(DATA, 'archive'); fs.mkdirSync(dir, { recursive: true });
+  const out = path.join(dir, `${f.replace('.txt', '')}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt.gz`);
+  fs.writeFileSync(out, zlib.gzipSync(fs.readFileSync(p), { level: 9 }));
+  fs.writeFileSync(p, head ? head.join('\t') + '\n' : '');
+  journal(`${f} ${why || `reached ${Math.round(size / 1048576)} MB`} – compressed into archive/${path.basename(out)} (${Math.round(fs.statSync(out).size / 1024)} KB) and started fresh`);
+}
+const checkedHead = new Set();
 function rec(key, row) {
   const [f, head] = FILES[key], p = path.join(DATA, f);
+  if (head && !checkedHead.has(f)) { // a file from an older version with different columns is archived, not mixed
+    checkedHead.add(f);
+    try { const first = fs.readFileSync(p, 'utf8').split('\n', 1)[0]; if (first && first !== head.join('\t')) { const keep = ROTATE_MB_NOW; ROTATE_MB_NOW = 0; rotate(f, head, 'had the columns of an older version'); ROTATE_MB_NOW = keep; } } catch (e) { /* new file */ }
+  }
+  if (key[0] === 't' && key !== 'tRuns' && FILES[key][1] && FILES[key][1][0] === 'run') row = [curRun, ...row.slice(1)];
   if (!fs.existsSync(p) && head) fs.writeFileSync(p, head.join('\t') + '\n');
   fs.appendFileSync(p, row.map(clean).join('\t') + '\n');
+  if (++recWrites % 500 === 0) for (const [k, [ff, hh]] of Object.entries(FILES)) if (k !== 'journal') rotate(ff, hh);
 }
 const nowIso = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 function journal(msg) { const line = `[${nowIso()} UTC] ${msg}`; console.log(line); fs.appendFileSync(path.join(DATA, FILES.journal[0]), line + '\n'); }
@@ -66,8 +97,17 @@ const breathe = () => new Promise((r) => setImmediate(r)); // let the web page a
 const pct = (x) => (x == null || !Number.isFinite(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`);
 
 // ------------------------------------------------------------------ state (JSON, written atomically)
-const load = (name, dflt) => { try { return JSON.parse(fs.readFileSync(path.join(STATE, name), 'utf8')); } catch (e) { return dflt; } };
-const save = (name, obj) => { const p = path.join(STATE, name); fs.writeFileSync(p + '.tmp', JSON.stringify(obj)); fs.renameSync(p + '.tmp', p); };
+// Saved memory is gzip-compressed (name.json.gz, ~8× smaller). Old uncompressed files are read once and replaced.
+function load(name, dflt) {
+  const p = path.join(STATE, name);
+  try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(p + '.gz')).toString('utf8')); } catch (e) { /* try the old format */ }
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return dflt; }
+}
+function save(name, obj) {
+  const p = path.join(STATE, name);
+  fs.writeFileSync(p + '.gz.tmp', zlib.gzipSync(JSON.stringify(obj), { level: 6 })); fs.renameSync(p + '.gz.tmp', p + '.gz');
+  try { fs.unlinkSync(p); } catch (e) { /* no old file */ }
+}
 const learn = load('learn.json', { buckets: {}, blocked: {} });   // what the cone account learned (shared by training and live)
 const stats = load('stats.json', { started: new Date().toISOString(), live: {}, training: { runs: 0 }, preds: {}, tpreds: {} });
 const saveShared = () => { save('learn.json', learn); save('stats.json', stats); };
@@ -107,14 +147,17 @@ function toBars(x) {
 }
 async function daily(sym, range = '5y') { return toBars(await yahoo(sym, `range=${range}&interval=1d&events=div%2Csplit`)); }
 /** Long history for training, cached on disk and refreshed weekly. */
+const sig = (v) => (v ? +v.toPrecision(6) : v); // 6 significant digits is plenty for daily prices
 async function history(sym) {
-  const f = path.join(CACHE, sym.replace(/[^A-Za-z0-9.^-]/g, '_') + '.json');
-  try { const st = fs.statSync(f); if (Date.now() - st.mtimeMs < 7 * 864e5) return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { /* refresh */ }
+  const base = path.join(CACHE, sym.replace(/[^A-Za-z0-9.^-]/g, '_')), f = base + '.json.gz';
+  try { fs.unlinkSync(base + '.json'); } catch (e) { /* old uncompressed cache */ }
+  try { const st = fs.statSync(f); if (Date.now() - st.mtimeMs < 7 * 864e5) return JSON.parse(zlib.gunzipSync(fs.readFileSync(f)).toString('utf8')); } catch (e) { /* refresh */ }
   // (range=max returns MONTHLY bars on Yahoo, so ask for an explicit daily date range instead)
   const d = toBars(await yahoo(sym, `period1=0&period2=${Math.floor(Date.now() / 1000)}&interval=1d&events=div%2Csplit`));
   const b = d.bars, gap = b.d.length > 50 ? (Date.parse(b.d[b.d.length - 1]) - Date.parse(b.d[0])) / 864e5 / b.d.length : 99;
   if (gap > 4) throw new Error(`${sym}: history is not daily`);
-  fs.writeFileSync(f, JSON.stringify(d)); return d;
+  for (const k of ['o', 'h', 'l', 'c', 'ac']) b[k] = b[k].map(sig);
+  fs.writeFileSync(f, zlib.gzipSync(JSON.stringify(d), { level: 9 })); return d;
 }
 async function marketStatus(m) {
   const x = await yahoo(m.index, 'range=5d&interval=1d'), p = x.meta.currentTradingPeriod.regular, now = Date.now() / 1000;
@@ -204,6 +247,17 @@ function coneStep(C, sym, bars, i, P, liveOnly = false, applyLessons = true, mid
 }
 
 // ------------------------------------------------------------------ live: daily cycle after each market closes
+/** Keep saved memory small: old shadow/practice trades are not needed again (the live ones are in trades.txt). */
+function trimState(S) {
+  if (S.brain) for (const T of Object.values(S.brain.tickers || {})) {
+    for (const t of Object.values(T.shadows || {})) if (t.trades.length > 40) t.trades = t.trades.slice(-40);
+    if (T.sim && T.sim.trades.length > 40) T.sim.trades = T.sim.trades.slice(-40);
+    if (T.live && T.live.trades.length > 300) T.live.trades = T.live.trades.slice(-300);
+  }
+  if (S.brain) { S.brain.sim = []; if (S.brain.learning && S.brain.learning.events && S.brain.learning.events.length > 100) S.brain.learning.events = S.brain.learning.events.slice(-100); }
+  if (S.loggedTrades && S.loggedTrades.length > 2000) S.loggedTrades = S.loggedTrades.slice(-2000);
+  return S;
+}
 function marketState(m) {
   return load(`${m.id}.json`, { brain: null, cone: null, preds: [], lastDaily: null, loggedTrades: [], loggedMistakes: [], live: { day: null, lastLog: {} } });
 }
@@ -275,7 +329,7 @@ async function dailyCycle(m) {
   }
   S.summary = { last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
   S.lastDaily = last;
-  save(`${m.id}.json`, S); saveShared();
+  save(`${m.id}.json`, trimState(S)); saveShared();
   const orders = Object.entries(S.cone.pending).map(([s, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${s}`);
   journal(`${m.name}: closed ${last}. Brain account ${pct((bv / CAPITAL - 1) * 100)}, cone account ${pct((cv / CAPITAL - 1) * 100)}, index ${pct((iv / S.idx0 - 1) * 100)} since start. ${orders.length ? 'Next open: ' + orders.join(', ') + '.' : 'No new cone orders.'}${missing.length ? ` (no data: ${missing.join(', ')})` : ''} [${Math.round((Date.now() - t0) / 1000)}s]`);
 }
@@ -337,7 +391,7 @@ async function intraday(m, st) {
     }
   }
   if (filled.length) journal(`${m.name} (open): filled at live prices – ${filled.join(', ')}`);
-  save(`${m.id}.json`, S); saveShared();
+  save(`${m.id}.json`, trimState(S)); saveShared();
 }
 
 // ------------------------------------------------------------------ training on the past (runs whenever there is spare time)
@@ -346,6 +400,7 @@ async function trainingJob() {
   if (!MARKETS.length) return false;
   const m = MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
   ctl.busy = `Training on ${m.name}'s past`;
+  curRun = (stats.training.runs || 0) + 1;
   let idx = await history(m.index); const data = {};
   for (const s of m.stocks) { try { const d = await history(s); if (d.bars.d.length > 800) data[s] = d; } catch (e) { /* skip */ } }
   const syms = Object.keys(data); if (syms.length < 3) return false;
@@ -373,15 +428,15 @@ async function trainingJob() {
     for (const s of syms) {
       const b = data[s].bars, i = b.d.indexOf(d); if (i < 0) continue;
       let P = null; try { P = E.predictAt(b, idx.bars, d, { noTrend: true }); } catch (e) { P = null; }
-      // every 5th session also score the prediction itself
-      if (P && j % 5 === 0 && i + 20 < b.d.length) { const f = b.ac[i] / b.c[i]; scorePrediction('tPreds', 'tpreds', m.id, { sym: s, d, px: P.price / f, lo: P.proj.loPath.map((v) => v / f), hi: P.proj.hiPath.map((v) => v / f), call: P.call && P.call.call, score: P.call && P.call.score, lean: P.outlook.lean, tc: null }, b, i); }
+      // every 10th session also score the prediction itself
+      if (P && j % 10 === 0 && i + 20 < b.d.length) { const f = b.ac[i] / b.c[i]; scorePrediction('tPreds', 'tpreds', m.id, { sym: s, d, px: P.price / f, lo: P.proj.loPath.map((v) => v / f), hi: P.proj.hiPath.map((v) => v / f), call: P.call && P.call.call, score: P.call && P.call.score, lean: P.outlook.lean, tc: null }, b, i); }
       for (const t of coneStep(C, s, b, i, P, false, false, m.id)) { ct.push(t); logCone(m.id, t, 'training'); }
     }
   }
   const zc = (s) => { const b = data[s].bars, i = b.d.indexOf(z); return i >= 0 ? b.c[i] : null; };
   const coneRet = (coneValue(C, zc) / CAPITAL - 1) * 100, idxRet = (idx.bars.c[D.indexOf(z)] / idx.bars.c[ai] - 1) * 100;
   const win = (arr) => (arr.length ? (arr.filter((t) => t.ret > 0).length / arr.length) * 100 : null);
-  rec('tRuns', [nowIso(), m.id, a, z, ps.ret, coneRet, idxRet, bt.length, win(bt), ct.length, win(ct), (bst.learning.mistakes || []).length, Math.round((Date.now() - t0) / 1000)]);
+  rec('tRuns', [curRun, nowIso(), m.id, a, z, ps.ret, coneRet, idxRet, bt.length, win(bt), ct.length, win(ct), (bst.learning.mistakes || []).length, Math.round((Date.now() - t0) / 1000)]);
   const T = stats.training; T.runs++; T[m.id] = T[m.id] || { runs: 0, brainSum: 0, coneSum: 0, idxSum: 0, brainTrades: 0, coneTrades: 0, coneWins: 0 };
   const X = T[m.id]; X.runs++; X.brainSum += ps.ret; X.coneSum += coneRet; X.idxSum += idxRet; X.brainTrades += bt.length; X.coneTrades += ct.length; X.coneWins += ct.filter((t) => t.ret > 0).length;
   saveShared();
@@ -393,7 +448,8 @@ async function trainingJob() {
 function report() {
   const L = [], f = (n, d) => (d ? `${Math.round((n / d) * 100)}%` : 'n/a');
   L.push(`MOLI PC TRAINER – REPORT   (written ${nowIso()} UTC, running since ${stats.started.slice(0, 16).replace('T', ' ')} UTC)`);
-  L.push('Paper trading only. Send this folder (all .txt files) to Claude for analysis.', '');
+  const du = (d) => { let n = 0; try { for (const f of fs.readdirSync(d, { withFileTypes: true })) n += f.isDirectory() ? du(path.join(d, f.name)) : fs.statSync(path.join(d, f.name)).size; } catch (e) { /* ignore */ } return n; };
+  L.push(`Paper trading only. Send this folder (all .txt files) to Claude for analysis. Space used: ${(du(DATA) / 1048576).toFixed(1)} MB (records ${(du(DATA) / 1048576 - du(STATE) / 1048576 - du(CACHE) / 1048576).toFixed(1)}, memory ${(du(STATE) / 1048576).toFixed(1)}, price cache ${(du(CACHE) / 1048576).toFixed(1)}).`, '');
   L.push('LIVE PAPER ACCOUNTS (since each market started here)');
   L.push(['market', 'last close', 'brain acct', 'cone acct', 'index', 'brain trades (win)', 'cone trades (win)', 'cone holding'].join('\t'));
   for (const m of MARKETS) {
@@ -450,7 +506,9 @@ function startServer() {
       }
       if (u.pathname === '/api/report') return send(res, 200, report(), 'text/plain');
       const txtFiles = () => fs.readdirSync(DATA).filter((f) => f.endsWith('.txt')).sort();
-      if (u.pathname === '/api/files') return send(res, 200, txtFiles().map((f) => { const st = fs.statSync(path.join(DATA, f)); return { name: f, kb: Math.round(st.size / 1024), modified: st.mtime.toISOString() }; }));
+      const archFiles = () => { try { return fs.readdirSync(path.join(DATA, 'archive')).filter((f) => f.endsWith('.txt.gz')).sort().map((f) => 'archive/' + f); } catch (e) { return []; } };
+      if (u.pathname === '/api/files') return send(res, 200, [...txtFiles(), ...archFiles()].map((f) => { const st = fs.statSync(path.join(DATA, f)); return { name: f, kb: Math.round(st.size / 1024), modified: st.mtime.toISOString() }; }));
+      if (u.pathname === '/api/file' && archFiles().includes(u.searchParams.get('name'))) { const n = u.searchParams.get('name'); res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="${path.basename(n)}"` }); return fs.createReadStream(path.join(DATA, n)).pipe(res); }
       if (u.pathname === '/api/text' || u.pathname === '/api/file') {
         const name = u.searchParams.get('name'); if (!txtFiles().includes(name)) return send(res, 404, { error: 'no such file' });
         if (u.pathname === '/api/file') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` }); return fs.createReadStream(path.join(DATA, name)).pipe(res); }
@@ -527,6 +585,11 @@ async function pass() {
 async function main() {
   const cmd = process.argv[2];
   if (cmd === 'report') { process.stdout.write(report()); return; }
+  // one-time: compress memory saved by older versions, drop the old uncompressed price cache (re-downloaded compressed)
+  let freed = 0;
+  for (const f of fs.readdirSync(STATE).filter((x) => x.endsWith('.json'))) { const p = path.join(STATE, f), n = fs.statSync(p).size; const o = load(f, null); if (o) { save(f, o); freed += n - fs.statSync(p + '.gz').size; } }
+  for (const f of fs.readdirSync(CACHE).filter((x) => x.endsWith('.json'))) { const p = path.join(CACHE, f); freed += fs.statSync(p).size; fs.unlinkSync(p); }
+  if (freed > 1048576) journal(`Saved ${Math.round(freed / 1048576)} MB by compressing old data`);
   journal(`Moli PC trainer started – ${MARKETS.length} markets (${MARKETS.map((m) => m.id).join(', ')}), data folder ${DATA}`);
   if (cmd !== 'once') startServer();
   let lastReport = 0;

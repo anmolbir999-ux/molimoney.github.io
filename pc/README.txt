@@ -52,7 +52,11 @@ opens in Notepad or Excel):
   training_mistakes.txt      every losing training trade with what went wrong
   training_predictions.txt   predictions scored in training
   errors.txt                 problems (missing data, network) – usually harmless
-  (state/ and cache/ are the program's memory – don't edit them; you don't need to send them)
+  archive/*.txt.gz           older records: when a .txt file passes 20 MB it is compressed here (~5× smaller, still
+                             plain text inside – open with 7-Zip) and a fresh file starts
+  (state/ and cache/ are the program's memory, gzip-compressed – don't edit them; you don't need to send them)
+SPACE: expect roughly 1 MB of memory per country, ~130 KB of price history per stock (≈45 MB for all 350), and records
+growing a few MB per day of training; set MOLI_ROTATE_MB to change the 20 MB archive size.
 
 SEND TO CLAUDE: on the web page press "Download all records (.txt)" and send that one file. (Or zip the moli-data folder
 without state/ and cache/.)
