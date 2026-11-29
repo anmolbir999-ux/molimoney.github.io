@@ -129,6 +129,7 @@ async function load() {
       ${st && !st.open ? `<div class="m">${opensText(st)}</div>` : ''}
       ${s ? `<div class="row"><span class="m">Cone account</span><b class="${cls(s.cone / (s.capital || 1e6) - 1)}">${pct((s.cone / (s.capital || 1e6) - 1) * 100)}</b></div>
       <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / (s.capital || 1e6) - 1)}">${pct((s.brain / (s.capital || 1e6) - 1) * 100)}</b></div>
+      ${s.hold != null ? `<div class="row"><span class="m">Just holding all 25</span><b class="${cls(s.hold)}">${pct(s.hold)}</b></div>` : ''}
       <div class="row"><span class="m">Index</span><b class="${cls(s.idx / s.idx0 - 1)}">${pct((s.idx / s.idx0 - 1) * 100)}</b></div>
       <div class="m">Last close ${esc(s.last)} · holding ${m.holding.length}${m.pending.length ? ` · next: ${esc(m.pending.slice(0, 4).join(', '))}${m.pending.length > 4 ? '…' : ''}` : ''}</div>`
       : '<p class="m">Starts after this market\'s next close.</p>'}</div>`;
@@ -193,7 +194,7 @@ function chartCard(s, c) {
     <svg viewBox="0 0 ${W} ${H}">${g}</svg>
     <div class="legend"><span><i style="background:var(--ochre)"></i>cone: where 9 in 10 normal swings would land</span><span>– – middle of the cone (the trend continued)</span><span>${held ? '··· price it bought at' : ''}</span></div>
     ${p ? `<p class="m" style="margin:8px 0 0">Call checks passed: ${esc(p.parts.join(' · ') || 'none')}. Moli's read leans ${esc(p.lean)}. ${p.tUp != null ? `Trend forecast: ${Math.round(p.tUp * 100)}% chance higher in 20 sessions.` : ''}
-    The cone account buys when the call is Buy, the cone points up and the trend isn't down; it sells if the price leaves the cone, the call turns Sell, the trend turns down, or after 20 sessions.</p>` : ''}</div>`;
+    The cone account buys when the call is Buy, the cone points up and the trend isn't down; it sells if the price leaves the cone, the trend turns down, or after 40 sessions. (In tests on past data no version beat simply holding the same stocks – compare the “Just holding all 25” line.)</p>` : ''}</div>`;
 }
 
 $('save').onclick = async () => {
