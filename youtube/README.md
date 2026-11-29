@@ -6,22 +6,13 @@ GitHub Actions runs `.github/workflows/youtube-short.yml` **4 times a day**. Eac
 2. **Picks a premise.** Claude pitches 6 premises and scores each one for curiosity, surprise, stakes and novelty. The code keeps the best one.
 3. **Writes the story to a retention playbook,** based on how curiosity, dopamine and attention work (see [RETENTION.md](RETENTION.md)). It uses a hook in the first second, broken expectations, open loops, rising stakes, re-hooks and a twist that loops back to the start. The delivery is high energy, and the characters speak their own lines.
 4. **Edits for retention.** A second Claude pass cuts anything a viewer would swipe away on.
-5. **Animates it.** There are two styles, chosen with the repository variable `VIDEO_STYLE`:
-   - **`cozy` (default): a cozy 3D room with pop-up story cards.** The background is a warm, Blender-rendered desk room (`room/`). The story is shown through UI cards that pop up over it (`cozy.py`): phone chats with typing dots, social posts, notifications, sticky notes, documents with rubber stamps, count-up number cards, price tags and searches that type themselves. A cartoon narrator with round glasses reacts in the corner.
-   - **`comic`: comic-book panels** (`comic.py`). Ink-outlined characters, halftone dots, speed lines, slam-in panels and onomatopoeia.
+5. **Animates it in comic-book style** (`comic.py`): ink-outlined, cel-shaded characters, halftone dots, speed lines, panels that slam in, close-up panels partway through each scene, onomatopoeia starbursts and comic speech bubbles.
 6. **Voices it.** There's a narrator plus a different voice for each character, with whooshes on every cut and hits on the big moments.
 7. **Uploads it** with SEO metadata, marked as AI-generated.
 
 **Every video uses a different random template** (`templates.py`, saved to `template.json`): caption size, colour and style; hook style; camera energy; progress bar; colour grade; voices; and sound-effect volume.
 
-## The 3D room
-`room/build_room.py` builds the room in Blender and renders 10 camera shots into `room/shots/*.mp4`: desk_wide, laptop, phone_desk, bookshelf, door, lamp_corner, room_overview, window_light, poster_wall and desk_topdown. They're rendered once and committed. Each video cuts, reverses and re-times them to fit its scenes. To change the room or add shots, edit the script and run:
-```
-blender -b --python youtube/room/build_room.py -- --samples 16 --res 540 --fps 15 --seconds 4
-python youtube/room/smooth_shots.py      # upscale to 1080x1920 and smooth to 30 fps
-```
-
-Fonts: [Poppins](fonts/OFL-Poppins.txt), [Caveat](fonts/OFL-Caveat.txt) and [Bangers](fonts/OFL-Bangers.txt), all under the SIL Open Font License.
+Comic font: [Bangers](fonts/OFL-Bangers.txt), under the SIL Open Font License.
 
 ## One-time setup
 

@@ -8,7 +8,7 @@ description: Make, review and improve the automatic YouTube Shorts in youtube/ -
 The bot lives in `youtube/`:
 - `story.py` writes the story.
 - `render.py` handles the voice, audio mix, captions and encoding.
-- `cozy.py` (the default style) and `comic.py` draw the pictures.
+- `comic.py` and `animate.py` draw the pictures: comic-book panels, characters, backgrounds and objects.
 - `templates.py` sets the per-video look.
 - `upload.py` posts to YouTube.
 - `.github/workflows/youtube-short.yml` runs it all 4 times a day.
@@ -29,10 +29,9 @@ Check every script against these rules before you think about visuals:
 - **Content rules:** original ideas only (no real people, brands, franchises or games), suitable for a general audience, and fiction is never presented as real news.
 
 ## 2. Visuals: change something every 2–3 seconds
-- **Every scene must look different from the one before:** a new shot, card, expression or camera move. Never use the same `shot` twice in a row.
-- **Cards show evidence the narration doesn't say:** the text message, the post, the clause, the number. Card text must be readable in 2 seconds, and chats hold 2–5 short texts.
-- **One card per scene is the default.** Use grids of 2–4 cards only for reveals, and leave 2–3 scenes with no cards so the shot has room to breathe.
-- **The host reacts in about half the scenes:** star eyes on wins, shocked on twists, thinking on clues.
+- **Every scene must look different from the one before:** a new setting, action, camera move or object. A close-up panel pops in partway through each scene.
+- **Characters act out every line:** they talk, point, look shocked or celebrate. Speech bubbles carry 1–4 word punchlines.
+- **Starbursts only on the 3–5 biggest moments** (`sfx_text`), so they keep their punch.
 - **Keep the key area clear.** The top 150 px and the right-hand 140 px are covered by YouTube's interface, so keep important text out of them.
 
 ## 3. Sound and captions
@@ -50,8 +49,8 @@ Check every script against these rules before you think about visuals:
 Never call a visual change done without looking at frames.
 ```bash
 cd youtube
-# render a hand-written CozyStory/Story (no API key needed): build the model in a small script, then
-#   render.render_cozy(story, Path(out), random_template(seed))
+# render a hand-written Story (no API key needed): build the model in a small script, then
+#   render.render(story, Path(out), random_template(seed))
 ffprobe -v error -show_entries format=duration -of csv=p=0 OUT/short.mp4
 # contact sheet: one frame per scene
 for t in 1 4 7 10 13 16 19 22; do ffmpeg -v error -y -ss $t -i OUT/short.mp4 -frames:v 1 -vf scale=270:-1 OUT/g$t.png; done
@@ -76,8 +75,3 @@ In this sandbox, edge-tts needs the proxy CA. For local tests only, never in com
 | Captions in the wrong font | The font is missing from `youtube/fonts/` or fontconfig. `render._install_fonts()` copies it, and libass uses `fontsdir`. |
 | The video feels slow | Cut narration words, split long scenes, and add a card or camera change. |
 | Comments say "fake" or "lie" | Make it clearer that the story is fiction. Never present invented events as true. |
-
-## 7. The 3D room (cozy style)
-`youtube/room/build_room.py` renders the room shots in Blender 4.2: `blender -b --python ... -- --samples 16 --res 540 --fps 15`. After that, `room/smooth_shots.py` upscales them and smooths them to 30 fps.
-
-Rendering is slow on CPU, about 11 seconds per frame at 540p, so render only the shots you need (`--shots name1,name2`) and commit the MP4s. Until the shots exist, `render_cozy` falls back to `desk_wide.mp4`, which must also exist. If no shots exist at all, use `VIDEO_STYLE=comic`.

@@ -91,73 +91,6 @@ class Story(BaseModel):
     background_color: str = Field(description="Hex accent colour that fits the mood")
 
 
-# ---- "cozy room" style: the story is told through pop-up cards over a 3D room, with a cartoon host
-
-Shot = Literal["desk_wide", "laptop", "phone_desk", "bookshelf", "door", "lamp_corner", "room_overview",
-               "window_light", "poster_wall", "desk_topdown"]
-
-
-class Message(BaseModel):
-    sender: str = Field(description="Who sends it (a character's first name)")
-    text: str = Field(description="Short text message, max ~12 words, written like a real text")
-    mine: bool = Field(description="True if sent by the phone's owner (blue bubble on the right)")
-
-
-class Card(BaseModel):
-    type: Literal["chat", "post", "notification", "note", "stat", "document", "price", "search"]
-    title: str = Field(description="chat: contact name; notification: title; document: heading; price: item name; else empty")
-    text: str = Field(description="post/notification/note/document/price: the body text; search: the search query. Short!")
-    sender: str = Field(description="post: author's display name, else empty")
-    handle: str = Field(description="post: made-up @handle without @, else empty")
-    value: str = Field(description="stat: the big number e.g. '$1,000,000' or '72 HOURS'; price: price e.g. '$0'; post: likes e.g. '48.2K'; else empty")
-    label: str = Field(description="stat: caption under the number; notification: app name; document: rubber stamp word (DENIED, TOP SECRET); price: pill text; post: replies count; else empty")
-    messages: list[Message] = Field(description="chat only: 2-5 messages that appear one by one; else empty list")
-
-
-class Host(BaseModel):
-    visible: bool = Field(description="Show the cartoon narrator reacting in the corner")
-    expression: Literal["neutral", "star_eyes", "shocked", "laughing", "scared", "thinking", "smug", "sad"]
-
-
-class CozyScene(BaseModel):
-    beat: Beat
-    speaker: str = Field(description="'narrator', or the exact name of the character speaking this line aloud")
-    narration: str = Field(description="The spoken line: 1-2 short punchy sentences, max ~16 words")
-    shot: Shot = Field(description="Which camera shot of the cozy room plays behind this scene")
-    cards: list[Card] = Field(description="0-4 cards. Usually 1. Use 2-4 only for a reveal grid of the same type")
-    host: Host
-
-
-class CozyStory(BaseModel):
-    title: str = Field(description="SEO YouTube title under 70 chars: front-load the main search phrase, open a curiosity gap, honest")
-    hook: str = Field(description="On-screen hook text for the first 2.5 seconds, max 7 words")
-    core_question: str = Field(description="The single question the viewer needs answered, opened in the first line")
-    payoff: str = Field(description="How that question is finally answered (the twist)")
-    scenes: list[CozyScene] = Field(description="12-18 scenes, 110-160 spoken words in total")
-    description: str = Field(description="SEO description: first line holds the main keyword naturally; 2-3 sentences; ends with a question that invites comments")
-    tags: list[str] = Field(description="12-15 tags mixing broad and long-tail search phrases")
-    hashtags: list[str] = Field(description="3-5 hashtags without #, first is 'shorts'")
-    background_color: str = Field(description="Hex accent colour that fits the mood")
-
-
-COZY_STORYBOARD = """VISUAL FORMAT: "COZY ROOM"
-The video plays over a warm, cozy 3D desk room. The story is SHOWN through clean UI cards that pop up
-on screen, like evidence: phone chats, social posts, notifications, sticky notes, documents with rubber
-stamps, big-number stat cards, price tags and search bars. A cartoon narrator with round glasses reacts in the corner.
-- Cards SHOW what the narration doesn't say: the actual text message, the leaked post, the contract clause,
-  the number. Never just repeat the narration word for word.
-- Keep card text tiny: readable in 2 seconds. Chats have 2-5 short real-sounding texts.
-- Most scenes have exactly 1 card. Use a grid of 2-4 cards of the same type only for a big reveal.
-- Leave 2-3 scenes card-free so the room breathes (the host reacts or the camera moves).
-- Pick the shot that fits: phone_desk for texts/calls, laptop for posts and searches, desk_topdown for
-  notes and documents, door for arrivals and knocks, poster_wall for deadlines, window_light for time
-  passing, lamp_corner for late-night moments, bookshelf for research and secrets, room_overview and
-  desk_wide for setups. Don't use the same shot twice in a row.
-- Host visible in about half of the scenes, reacting: star_eyes on money or wins, shocked on twists,
-  laughing on irony, scared on threats, thinking on clues, smug when someone gets what they deserve.
-"""
-
-
 class Premise(BaseModel):
     logline: str = Field(description="One sentence premise")
     hook_line: str = Field(description="The exact first spoken sentence")
@@ -246,12 +179,9 @@ def research_keywords(client: anthropic.Anthropic, genre: str) -> str:
         return ""
 
 
-def _parse(client, content: str, schema, effort="high", style="comic"):
-    system = SYSTEM if style == "comic" else SYSTEM.replace(
-        "You are the head writer of a hit animated comic-book story Shorts channel.",
-        "You are the head writer of a hit animated story Shorts channel.") + "\n\n" + COZY_STORYBOARD
+def _parse(client, content: str, schema, effort="high"):
     response = client.beta.messages.parse(
-        model=MODEL, max_tokens=32000, system=system, output_config={"effort": effort},
+        model=MODEL, max_tokens=32000, system=SYSTEM, output_config={"effort": effort},
         betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         messages=[{"role": "user", "content": content}], output_format=schema,
     )
@@ -270,7 +200,7 @@ def pick_premise(client, genre, research, recent) -> Premise:
     return best
 
 
-def write_story(style: str = "cozy"):
+def write_story() -> Story:
     history = load_history()
     genre = random.choice(GENRES)
     recent = "\n".join(f"- {t}" for t in history[-60:]) or "(none yet)"
@@ -280,18 +210,17 @@ def write_story(style: str = "cozy"):
     print(f"Theme: {genre}\nResearch:\n{research or '(none)'}\n")
     premise = pick_premise(client, genre, research, recent)
 
-    schema = CozyStory if style == "cozy" else Story
     draft = _parse(client, (
         f"Write and storyboard this Short.\nPremise: {premise.logline}\nOpening line: {premise.hook_line}\n"
         f"Twist: {premise.twist}\n\nKeyword research:\n{research or '(use evergreen phrases: story, animated story, plot twist)'}"),
-        schema, style=style)
+        Story)
 
     story = _parse(client, (
         "You are now the RETENTION EDITOR. Here is a draft storyboard as JSON. Audit it line by line against "
         "every rule in the playbook. Find where a viewer would get bored and swipe away: slow lines, "
         "answered questions, predictable beats, 'and then' links, repeated visuals, weak hook, flat ending. "
         "Then return the improved storyboard in the same format. Cut words rather than add them. Keep what "
-        "already works.\n\n" + draft.model_dump_json()), schema, style=style)
+        "already works.\n\n" + draft.model_dump_json()), Story)
 
     save_history(history + [story.title])
     return story
