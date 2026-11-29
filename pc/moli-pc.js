@@ -310,15 +310,20 @@ async function intraday(m, st) {
   }
   if (!Object.keys(live).length) return;
   const filled = [];
-  // fill queued orders at the live price (once per session)
-  if (S.live.day !== today) {
-    S.live.day = today;
-    const r = E.fillNow(S.brain, live, today); r.done.forEach((x) => filled.push(`brain ${x.side.toLowerCase()} ${x.sym} @ ${x.p.toFixed(2)}`));
-    for (const [s, o] of Object.entries(S.cone.pending)) {
-      if (!live[s]) continue; delete S.cone.pending[s];
-      if (o.side === 'BUY' && !S.cone.pos[s]) { if (coneBuy(S.cone, s, live[s], today, o.info, 'live price')) filled.push(`cone buy ${s} @ ${live[s].toFixed(2)}`); }
-      else if (o.side === 'SELL' && S.cone.pos[s]) { const t = coneSell(S.cone, s, live[s], today, o.reason, 'live price'); if (t) { logCone(m.id, t, 'live'); filled.push(`cone sell ${s} (${o.reason}) ${pct(t.ret)}`); } }
-    }
+  S.live.day = today;
+  // 1) queued orders (decided at the last close) fill at the live price – retried every check until each stock has a price
+  const r = E.fillNow(S.brain, live, today); r.done.forEach((x) => filled.push(`brain ${x.side.toLowerCase()} ${x.sym} @ ${x.p.toFixed(2)}`));
+  for (const [s, o] of Object.entries(S.cone.pending)) {
+    if (!live[s]) continue; delete S.cone.pending[s];
+    if (o.side === 'BUY' && !S.cone.pos[s]) { if (coneBuy(S.cone, s, live[s], today, o.info, 'live price')) filled.push(`cone buy ${s} @ ${live[s].toFixed(2)}`); }
+    else if (o.side === 'SELL' && S.cone.pos[s]) { const t = coneSell(S.cone, s, live[s], today, o.reason, 'live price'); if (t) { logCone(m.id, t, 'live'); filled.push(`cone sell ${s} (${o.reason}) ${pct(t.ret)}`); } }
+  }
+  // 2) live exits: a held stock that leaves today's part of its cone is sold now, at the live price
+  for (const [s, H] of Object.entries(S.cone.pos)) {
+    const p = live[s], k = H.k + 1; if (!p || k > CONE_DAYS || S.cone.pending[s]) continue;
+    const why = p < H.info.lo[k] ? 'fell below cone (live)' : p > H.info.hi[k] ? 'above cone – took profit (live)' : null;
+    if (!why) continue;
+    const t = coneSell(S.cone, s, p, today, why, 'live price'); if (t) { t.k = k; logCone(m.id, t, 'live'); filled.push(`cone sell ${s} (${why}) ${pct(t.ret)}`); }
   }
   // where each live price sits in yesterday's cone
   for (const s of Object.keys(live)) {
@@ -511,9 +516,11 @@ async function pass() {
     if (!MARKETS.includes(m)) continue; // unticked in the web page meanwhile
     try {
       const st = await marketStatus(m), S = marketState(m);
-      statusCache[m.id] = { open: st.open, last: st.last, checked: new Date().toISOString(), opens: st.start, closes: st.end };
+      statusCache[m.id] = { open: st.open, last: st.last, checked: new Date().toISOString(), opens: st.start, closes: st.end, gmtoff: st.gmtoff };
+      // a market that is open but hasn't had its setup for the last close yet (e.g. Moli was started mid-session):
+      // run that first – today's unfinished candle is left out – so it can trade live straight away
+      if (st.last && st.last !== S.lastDaily) await dailyCycle(m);
       if (st.open) await intraday(m, st);
-      else if (st.last && st.last !== S.lastDaily) await dailyCycle(m);
     } catch (e) { oops(m.id, e); }
   }
 }
