@@ -11,8 +11,11 @@ WHAT IT DOES
     Tabs:    Markets (tick the countries to trade; each market's accounts vs the index; every stock's Buy/Sell call,
              trend and 2-week prediction cone; candlestick chart with the cone; next-open orders; latest trades),
              Journal (live), Mistakes, Lessons, Training runs, Report, Files (download any single record file).
-- While a market is OPEN: every 10 minutes it gets live prices, fills waiting orders at the live price, and records
-  where each price sits inside the prediction cone (inside / ABOVE / BELOW).
+- While a market is OPEN (it trades LIVE): every 10 minutes it gets live prices, fills waiting orders at the live
+  price, SELLS a held stock at the live price the moment it drops below its cone (or takes the profit above it), and
+  records where each price sits in the cone (inside / ABOVE / BELOW). Started in the middle of a session? It first
+  does the setup for the last close, then trades live right away. Markets that are closed show when they open next.
+  Nothing trades on weekends and exchange holidays – that's when it trains on the past.
 - After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
     1. BRAIN account – the app's learning engine: picks a strategy per stock, learns "don't buy when…" rules,
        never repeats a noted mistake.

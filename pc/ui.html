@@ -102,6 +102,16 @@ async function showTab() {
   if (my === tabSeq) $('other').innerHTML = h + '</div>'; // ignore answers for a tab that is no longer shown
 }
 
+/** "opens in 3h 20m" from the exchange's next regular session (Yahoo's trading period, seconds since 1970). */
+function opensText(st) {
+  const now = Date.now() / 1000;
+  let t = st.opens; if (!t) return 'Opens at the next trading session';
+  // Yahoo reports the last session until the next one is near: step a day at a time, skipping the exchange's weekend
+  const wk = (x) => new Date((x + (st.gmtoff || 0)) * 1000).getUTCDay();
+  let guess = false; while (t <= now || wk(t) === 0 || wk(t) === 6) { t += 86400; guess = true; }
+  const m = Math.round((t - now) / 60), d = Math.floor(m / 1440);
+  return `Opens in ${d ? d + 'd ' : ''}${Math.floor((m % 1440) / 60)}h ${m % 60}m – ${new Date(t * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })} your time${guess ? ' (holidays not counted)' : ''}`;
+}
 async function load() {
   try { ov = await (await fetch('/api/overview')).json(); } catch (e) { $('top').textContent = 'The trainer is not running – start it with start-windows.bat'; return; }
   const c = ov.ctl || {};
@@ -115,7 +125,8 @@ async function load() {
   $('markets').innerHTML = ov.markets.filter((m) => m.chosen).map((m) => {
     const s = m.summary, st = m.status;
     return `<div class="card mk ${sel === m.id ? 'sel' : ''}" data-id="${m.id}">
-      <div class="row"><b>${esc(m.name)}</b><span class="pill ${st && st.open ? 'open' : ''}">${st ? (st.open ? 'OPEN' : 'closed') : '…'}</span></div>
+      <div class="row"><b>${esc(m.name)}</b><span class="pill ${st && st.open ? 'open' : ''}">${st ? (st.open ? 'OPEN – trading live' : 'closed') : '…'}</span></div>
+      ${st && !st.open ? `<div class="m">${opensText(st)}</div>` : ''}
       ${s ? `<div class="row"><span class="m">Cone account</span><b class="${cls(s.cone / 1e6 - 1)}">${pct((s.cone / 1e6 - 1) * 100)}</b></div>
       <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / 1e6 - 1)}">${pct((s.brain / 1e6 - 1) * 100)}</b></div>
       <div class="row"><span class="m">Index</span><b class="${cls(s.idx / s.idx0 - 1)}">${pct((s.idx / s.idx0 - 1) * 100)}</b></div>
