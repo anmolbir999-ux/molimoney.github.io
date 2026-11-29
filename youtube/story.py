@@ -73,6 +73,8 @@ class Scene(BaseModel):
     speaker: str = Field(description="'narrator', or the exact name of the character saying this line")
     narration: str = Field(description="The spoken line: 1-2 short punchy sentences, max ~16 words, no quote marks")
     sfx_text: str = Field(description="Comic onomatopoeia for big moments only (BAM!, KNOCK KNOCK, CRASH!, GASP!, DING!), else empty")
+    footage: str = Field(description="2-4 word stock-video search phrase that shows this moment as real footage, "
+                                     "concrete and visual (e.g. 'dark hallway night', 'hands counting cash', 'phone screen glowing')")
     setting: Setting
     characters: list[Character] = Field(description="0-3 characters")
     objects: list[SceneObject] = Field(description="0-4 objects that make the moment readable at a glance")
@@ -137,6 +139,8 @@ STORYBOARD
 - When a character speaks a line they appear in that scene, usually acting (talk, point, shocked, celebrate, scared).
 - sfx_text only on 3-5 big moments. Use objects to make each moment readable in one glance with the sound off.
 - Vary the camera: shake on shocks, zoom_in on tension, pan on movement.
+- footage: a concrete stock-video search for each scene (used by the live-footage version of the video).
+  Show objects, places and hands rather than faces; never the same phrase twice in a row.
 
 SEO
 - Use the keyword research: the strongest search phrase goes naturally in the title and the description's first line.

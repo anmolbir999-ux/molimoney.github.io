@@ -14,6 +14,16 @@ GitHub Actions runs `.github/workflows/youtube-short.yml` **4 times a day**. Eac
 
 Comic font: [Bangers](fonts/OFL-Bangers.txt), under the SIL Open Font License.
 
+## Control page: make and post videos whenever you want
+Open **`https://anmolbir999-ux.github.io/molimoney.github.io/shorts/`** on your phone. GitHub Pages must be on: repo **Settings → Pages → Deploy from branch → main / (root)**.
+1. Create a **fine-grained GitHub token** limited to this repo, with **Actions: Read and write** and **Contents: Read-only**. Paste it once; it stays only in your browser.
+2. Pick **how many** videos (1–6) and a **style** (Mix, Comic or Real footage), then tap **Make videos**.
+3. The page shows each run's progress and a list of every posted video, with links.
+
+## Optional upgrades (add as repository secrets)
+- **`PEXELS_API_KEY`** (free from pexels.com/api) turns on the **real stock-footage** style. In Mix mode, the bot alternates comic and footage videos.
+- **`ELEVENLABS_API_KEY`** (paid) switches to very realistic ElevenLabs voices. Pick your own voices with a repository variable `ELEVENLABS_VOICES` = `narratorId,characterId1,characterId2`. Without it, the bot uses Microsoft's most natural free voices at a natural pace.
+
 ## One-time setup
 
 ### 1. Claude API key

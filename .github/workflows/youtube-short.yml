@@ -10,6 +10,16 @@ on:
     - cron: "37 16 * * *"
   workflow_dispatch:
     inputs:
+      count:
+        description: "How many videos to make now"
+        type: choice
+        options: ["1", "2", "3", "4", "5", "6"]
+        default: "1"
+      style:
+        description: "Look of the videos"
+        type: choice
+        options: ["mix", "comic", "stock"]
+        default: "mix"
       upload:
         description: "Upload to YouTube?"
         type: boolean
@@ -25,7 +35,7 @@ concurrency:
 jobs:
   short:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -47,11 +57,17 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           YT_PRIVACY: ${{ vars.YT_PRIVACY || 'public' }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICES: ${{ vars.ELEVENLABS_VOICES }}
+          VIDEO_STYLE: ${{ inputs.style || vars.VIDEO_STYLE || 'mix' }}
+          COUNT: ${{ inputs.count || '1' }}
+          UPLOAD: ${{ inputs.upload }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.upload }}" = "false" ]; then
-            python make_video.py --no-upload
+          if [ "$UPLOAD" = "false" ]; then
+            python make_video.py --count "$COUNT" --no-upload
           else
-            python make_video.py
+            python make_video.py --count "$COUNT"
           fi
 
       - name: Keep the video as a download
@@ -66,12 +82,12 @@ jobs:
             youtube/output/**/upload.json
           retention-days: 14
 
-      - name: Save story history
+      - name: Save story history and upload log
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add youtube/history.json
+          for f in youtube/history.json youtube/uploads.json; do [ -f "$f" ] && git add "$f"; done
           if ! git diff --cached --quiet; then
-            git commit -m "Story history: add new short"
+            git commit -m "Shorts bot: log new videos"
             git pull --rebase origin "${GITHUB_REF_NAME}" && git push
           fi

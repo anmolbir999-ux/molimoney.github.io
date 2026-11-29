@@ -2,14 +2,13 @@
 a voice for each character, blocky game-style avatars, word-by-word captions, an on-screen hook,
 sound effects on every cut, colour grading and optional background music."""
 
-import asyncio
 import json
 import random
 import subprocess
 from pathlib import Path
 
 import cairo
-import edge_tts
+import voice
 
 import comic
 from animate import H, W
@@ -33,19 +32,6 @@ def _install_fonts() -> None:
 
 FPS = 30
 MUSIC = Path(__file__).parent / "music"  # optional: your own royalty-free .mp3 tracks
-
-
-async def _speak(text: str, voice: str, rate: int, pitch: int, mp3: Path) -> list[dict]:
-    words = []
-    comm = edge_tts.Communicate(text, voice, rate=f"+{rate}%", pitch=f"{pitch:+d}Hz", boundary="WordBoundary")
-    with mp3.open("wb") as f:
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                words.append({"text": chunk["text"], "start": chunk["offset"] / 1e7,
-                              "end": (chunk["offset"] + chunk["duration"]) / 1e7})
-    return words
 
 
 def _ff(*args, cwd=None):
@@ -119,17 +105,13 @@ def _voiceover(story, tpl, out_dir: Path):
         for n in [ch.name for ch in getattr(sc, "characters", [])] + [sc.speaker]:
             if n.lower() != "narrator" and n.lower() not in names:
                 names.append(n.lower())
-    rnd = random.Random(tpl.seed)
-    cast = {n: (tpl.character_voices[i % len(tpl.character_voices)], rnd.randint(-6, 8)) for i, n in enumerate(names)}
+    narrator, cast = voice.cast_voices(names, tpl.seed)
+    print(f"Voices ({voice.backend()}): narrator={narrator}, cast={cast}")
 
     timings, words, parts, t = [], [], [], 0.0
     for i, scene in enumerate(story.scenes):
-        voice, pitch = cast.get(scene.speaker.lower(), (tpl.narrator_voice, 0))
         mp3 = out_dir / f"scene{i:02d}.mp3"
-        try:
-            w = asyncio.run(_speak(scene.narration, voice, tpl.voice_rate, pitch, mp3))
-        except edge_tts.exceptions.EdgeTTSException:  # a voice went away: fall back to a known one
-            w = asyncio.run(_speak(scene.narration, "en-US-AndrewMultilingualNeural", tpl.voice_rate, 0, mp3))
+        w = voice.speak(scene.narration, cast.get(scene.speaker.lower(), narrator), tpl.voice_rate, mp3)
         dur = _duration(mp3)
         timings.append((t, dur))
         words += [{**x, "start": x["start"] + t, "end": x["end"] + t, "scene": i} for x in w]
@@ -211,5 +193,82 @@ def render(story, out_dir: Path, tpl=None) -> Path:
         ff.stdin.write(surface.get_data())
     ff.stdin.close()
     if ff.wait() != 0:
+        raise RuntimeError("ffmpeg failed while encoding the video")
+    return out_dir / "short.mp4"
+
+
+# ---------------------------------------------------------------- stock-footage style
+
+def _footage_track(story, timings, out_dir: Path, seed: int) -> Path:
+    """One background track: a Pexels clip per scene, cropped to 9:16 with a slow pan."""
+    import stock
+    rnd, used, segs, last = random.Random(seed), set(), [], None
+    for i, (scene, (_, dur)) in enumerate(zip(story.scenes, timings)):
+        dur = dur + (0.5 if i == len(timings) - 1 else 0)
+        clip = stock.find_clip(scene.footage or scene.narration[:40], used, seed) or last
+        seg = out_dir / f"bg{i:02d}.mp4"
+        pan = rnd.choice(["(iw-ow)*t/{d}", "(iw-ow)*(1-t/{d})", "(iw-ow)/2"]).format(d=f"{dur:.3f}")
+        if clip:
+            last = clip
+            src = ["-stream_loop", "-1", "-ss", f"{rnd.uniform(0, 1.5):.2f}", "-i", str(clip)]
+            vf = f"scale=1188:2112:force_original_aspect_ratio=increase,crop=1080:1920:x='{pan}':y='(ih-oh)/2',setsar=1,fps={FPS}"
+        else:  # no footage at all: a dark gradient so the video still renders
+            src = ["-f", "lavfi", "-i", f"gradients=s=1080x1920:r={FPS}:d={dur:.2f}:c0=#14213d:c1=#000000"]
+            vf = f"fps={FPS}"
+        _ff(*src, "-vf", vf, "-t", f"{dur:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+            "-pix_fmt", "yuv420p", seg.name, cwd=out_dir)
+        segs.append(seg.name)
+    (out_dir / "bg.txt").write_text("".join(f"file '{s}'\n" for s in segs))
+    _ff("-f", "concat", "-safe", "0", "-i", "bg.txt", "-c", "copy", "bg.mp4", cwd=out_dir)
+    return out_dir / "bg.mp4"
+
+
+def render_stock(story, out_dir: Path, tpl=None) -> Path:
+    import stock
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tpl = tpl or random_template()
+    tpl.caption_font = "Bangers"
+    (out_dir / "template.json").write_text(json.dumps(tpl.to_dict(), indent=2))
+    stock.TPL = tpl
+    _install_fonts()
+
+    timings, words, total = _voiceover(story, tpl, out_dir)
+    total += 0.5
+    hits = [0.0] + [timings[i][0] + 0.08 for i, sc in enumerate(story.scenes) if sc.sfx_text and i > 0]
+    _mix_audio(tpl, timings, total, out_dir, hits)
+    _captions(words, story.hook, total, out_dir / "captions.ass", tpl)
+    bg = _footage_track(story, timings, out_dir, tpl.seed)
+
+    dec = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(bg), "-f", "rawvideo",
+                            "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-"], stdout=subprocess.PIPE)
+    enc = subprocess.Popen(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", "mix.wav",
+         "-map", "0:v", "-map", "1:a",
+         "-vf", f"eq=saturation={tpl.saturation:.2f}:contrast={tpl.contrast:.2f},ass=captions.ass:fontsdir={FONTS.resolve()}",
+         "-t", f"{total:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "short.mp4"],
+        stdin=subprocess.PIPE, cwd=out_dir,
+    )
+    accent = RGB[tpl.progress_color]
+    size = W * H * 4
+    last = bytearray(size)
+    scene_i = 0
+    for f in range(int(total * FPS)):
+        t = f / FPS
+        while scene_i + 1 < len(timings) and t >= timings[scene_i + 1][0]:
+            scene_i += 1
+        start, dur = timings[scene_i]
+        raw = dec.stdout.read(size)
+        buf = bytearray(raw) if len(raw) == size else bytearray(last)
+        last = buf
+        surface = cairo.ImageSurface.create_for_data(buf, cairo.FORMAT_ARGB32, W, H)
+        cr = cairo.Context(surface)
+        stock.draw_overlay(cr, story.scenes[scene_i], scene_i, t - start, dur, t, total, accent)
+        surface.flush()
+        enc.stdin.write(bytes(buf))
+    enc.stdin.close()
+    dec.kill()
+    if enc.wait() != 0:
         raise RuntimeError("ffmpeg failed while encoding the video")
     return out_dir / "short.mp4"

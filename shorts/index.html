@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Shorts Bot</title>
+<style>
+  :root {
+    --bg: #f6f4f0; --card: #ffffff; --ink: #1b1a1f; --muted: #6c6a72; --line: #e6e2da;
+    --accent: #ff4d2e; --accent-ink: #ffffff; --ok: #1f9d55; --warn: #c98a00; --bad: #d64545; --chip: #f1eee8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141317; --card: #1e1d23; --ink: #f2f0ec; --muted: #a29fa8; --line: #2e2c34;
+      --accent: #ff6a4d; --accent-ink: #141317; --chip: #2a2830;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { display: flex; align-items: center; gap: 12px; margin: 6px 0 18px; }
+  .logo { width: 44px; height: 44px; border-radius: 12px; background: var(--accent); color: var(--accent-ink);
+    display: grid; place-items: center; font-weight: 900; font-size: 22px; }
+  h1 { font-size: 22px; margin: 0; }
+  header p { margin: 0; color: var(--muted); font-size: 14px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 6px; }
+  input[type=password], input[type=text] { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink); font-size: 16px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 8px; }
+  .seg button { flex: 1 1 0; min-width: 48px; padding: 12px 0; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--chip); color: var(--ink); font-size: 16px; font-weight: 600; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+  .switch { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+  .switch input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .go { width: 100%; margin-top: 16px; padding: 16px; border: 0; border-radius: 14px; background: var(--accent);
+    color: var(--accent-ink); font-size: 18px; font-weight: 800; cursor: pointer; }
+  .go:disabled { opacity: .5; cursor: default; }
+  .btn-link { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0; }
+  .msg { margin-top: 12px; font-size: 14px; min-height: 1.2em; }
+  .msg.bad { color: var(--bad); } .msg.ok { color: var(--ok); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .run, .vid { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+  .run:first-child, .vid:first-child { border-top: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .dot.queued, .dot.in_progress { background: var(--warn); animation: pulse 1.2s infinite; }
+  .dot.success { background: var(--ok); } .dot.failure, .dot.cancelled, .dot.timed_out { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .grow { flex: 1; min-width: 0; }
+  .title { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 13px; }
+  a { color: inherit; }
+  .thumb { width: 54px; height: 96px; border-radius: 10px; object-fit: cover; background: var(--chip); flex: none; }
+  .pill { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--chip); color: var(--muted); }
+  .empty { color: var(--muted); font-size: 14px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  details ol { padding-left: 20px; color: var(--muted); font-size: 14px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo">▶</div>
+    <div>
+      <h1>Shorts Bot</h1>
+      <p>Make and post story Shorts on demand</p>
+    </div>
+  </header>
+
+  <section id="setup">
+    <h2>Connect to GitHub</h2>
+    <label for="token">GitHub token (stays only in this browser)</label>
+    <input id="token" type="password" placeholder="github_pat_…" autocomplete="off">
+    <label for="repo">Repository</label>
+    <input id="repo" type="text" value="anmolbir999-ux/molimoney.github.io">
+    <button class="go" id="save">Save</button>
+    <div class="msg" id="setupMsg"></div>
+    <details style="margin-top:12px">
+      <summary>How do I get a token?</summary>
+      <ol>
+        <li>On GitHub: Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new token.</li>
+        <li>Repository access: <b>Only select repositories</b> → this repo.</li>
+        <li>Permissions: <b>Actions: Read and write</b>, <b>Contents: Read-only</b>.</li>
+        <li>Copy the token and paste it above. Anyone holding it can start runs, so don't share it.</li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="make" class="hidden">
+    <h2>Make videos now</h2>
+    <label>How many</label>
+    <div class="seg" id="count"></div>
+    <label>Style</label>
+    <div class="seg" id="style">
+      <button data-v="mix" aria-pressed="true">Mix</button>
+      <button data-v="comic" aria-pressed="false">Comic</button>
+      <button data-v="stock" aria-pressed="false">Real footage</button>
+    </div>
+    <div class="row">
+      <label class="switch"><input type="checkbox" id="upload" checked> Post to YouTube</label>
+      <button class="btn-link" id="forget">Disconnect</button>
+    </div>
+    <button class="go" id="goBtn">Make videos</button>
+    <div class="msg" id="makeMsg"></div>
+  </section>
+
+  <section id="runsBox" class="hidden">
+    <h2>Recent runs</h2>
+    <ul id="runs"><li class="empty">Loading…</li></ul>
+  </section>
+
+  <section id="vidsBox" class="hidden">
+    <h2>Posted videos</h2>
+    <ul id="vids"><li class="empty">Loading…</li></ul>
+  </section>
+</main>
+
+<script>
+const WORKFLOW = "youtube-short.yml";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+let token = store.get("shorts_token"), repo = store.get("shorts_repo") || $("repo").value;
+let count = "1", style = "mix", timer = null;
+
+async function gh(path, opts = {}) {
+  const r = await fetch(`https://api.github.com/repos/${repo}${path}`, {
+    ...opts,
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) },
+  });
+  if (!r.ok && r.status !== 204) {
+    let detail = ""; try { detail = (await r.json()).message; } catch {}
+    throw new Error(`${r.status} ${detail || r.statusText}`);
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function ago(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return "just now"; if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`; return `${Math.floor(s / 86400)} d ago`;
+}
+function seg(el, onPick) {
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    el.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    onPick(b.dataset.v);
+  });
+}
+
+for (let i = 1; i <= 6; i++) $("count").insertAdjacentHTML("beforeend", `<button data-v="${i}" aria-pressed="${i === 1}">${i}</button>`);
+seg($("count"), (v) => (count = v));
+seg($("style"), (v) => (style = v));
+
+function showApp(on) {
+  $("setup").classList.toggle("hidden", on);
+  ["make", "runsBox", "vidsBox"].forEach((id) => $(id).classList.toggle("hidden", !on));
+  if (on) { refresh(); } else if (timer) { clearInterval(timer); timer = null; }
+}
+
+$("save").onclick = async () => {
+  token = $("token").value.trim(); repo = $("repo").value.trim();
+  $("setupMsg").className = "msg"; $("setupMsg").textContent = "Checking…";
+  try {
+    await gh(`/actions/workflows/${WORKFLOW}`);
+    store.set("shorts_token", token); store.set("shorts_repo", repo);
+    $("token").value = ""; $("setupMsg").textContent = ""; showApp(true);
+  } catch (e) {
+    $("setupMsg").className = "msg bad";
+    $("setupMsg").textContent = `Couldn't connect (${e.message}). Check the token's permissions and the repo name, and that the bot is on the default branch.`;
+  }
+};
+$("forget").onclick = () => { store.del("shorts_token"); token = ""; showApp(false); };
+
+$("goBtn").onclick = async () => {
+  const btn = $("goBtn"); btn.disabled = true;
+  $("makeMsg").className = "msg"; $("makeMsg").textContent = "Starting…";
+  try {
+    const info = await gh("");
+    await gh(`/actions/workflows/${WORKFLOW}/dispatches`, {
+      method: "POST",
+      body: JSON.stringify({ ref: info.default_branch, inputs: { count, style, upload: String($("upload").checked) } }),
+    });
+    $("makeMsg").className = "msg ok";
+    $("makeMsg").textContent = `Started ${count} video${count === "1" ? "" : "s"}. Each takes a few minutes. Watch below.`;
+    setTimeout(refresh, 4000);
+  } catch (e) {
+    $("makeMsg").className = "msg bad"; $("makeMsg").textContent = `Couldn't start: ${e.message}`;
+  } finally { setTimeout(() => (btn.disabled = false), 5000); }
+};
+
+async function loadRuns() {
+  const data = await gh(`/actions/workflows/${WORKFLOW}/runs?per_page=8`);
+  const runs = data.workflow_runs || [];
+  $("runs").innerHTML = runs.length ? runs.map((r) => {
+    const state = r.status === "completed" ? r.conclusion : r.status;
+    const label = { queued: "Waiting to start", in_progress: "Making videos…", success: "Done", failure: "Failed",
+                    cancelled: "Cancelled", timed_out: "Timed out" }[state] || state;
+    const how = r.event === "schedule" ? "Scheduled" : "Started from here / GitHub";
+    return `<li class="run"><span class="dot ${esc(state)}"></span>
+      <div class="grow"><div class="title">${esc(label)}</div><div class="sub">${esc(how)} · ${ago(r.created_at)}</div></div>
+      <a class="pill" href="${esc(r.html_url)}" target="_blank" rel="noopener">Details</a></li>`;
+  }).join("") : `<li class="empty">No runs yet.</li>`;
+  return runs.some((r) => r.status !== "completed");
+}
+
+async function loadVideos() {
+  let list = [];
+  try {
+    const f = await gh(`/contents/youtube/uploads.json`);
+    list = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0))));
+  } catch (e) { if (!String(e.message).startsWith("404")) throw e; }
+  list = list.slice().sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 30);
+  $("vids").innerHTML = list.length ? list.map((v) => {
+    const id = (v.url || "").split("/").pop();
+    const thumb = id ? `<img class="thumb" alt="" loading="lazy" src="https://i.ytimg.com/vi/${esc(id)}/oar2.jpg" onerror="if(!this.dataset.f){this.dataset.f=1;this.src='https://i.ytimg.com/vi/${esc(id)}/hqdefault.jpg'}else{this.style.visibility='hidden'}">` : `<div class="thumb"></div>`;
+    const link = v.url ? `<a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title)}</a>` : esc(v.title);
+    return `<li class="vid">${thumb}<div class="grow"><div class="title">${link}</div>
+      <div class="sub">${ago(v.date)} · <span class="pill">${esc(v.style || "comic")}</span> ${v.url ? "" : "· not posted"}</div></div></li>`;
+  }).join("") : `<li class="empty">No videos yet. They show up here after the first run.</li>`;
+}
+
+async function refresh() {
+  try {
+    const busy = await loadRuns();
+    await loadVideos();
+    if (timer) clearInterval(timer);
+    timer = setInterval(refresh, busy ? 15000 : 60000);
+  } catch (e) {
+    $("runs").innerHTML = `<li class="empty">Couldn't load (${esc(e.message)}). Tap Disconnect and reconnect if your token expired.</li>`;
+  }
+}
+
+if (token) showApp(true);
+</script>
+</body>
+</html>
