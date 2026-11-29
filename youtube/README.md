@@ -1,12 +1,16 @@
-# YouTube Shorts bot: animated stick-figure stories
+# YouTube Shorts bot: animated blocky-avatar stories
 
 GitHub Actions runs `.github/workflows/youtube-short.yml` **4 times a day**. Each run:
 
 1. **Researches keywords.** Claude uses web search to find what people are searching for in that story genre right now.
 2. **Writes and storyboards a story.** Claude writes an original story of about 60 seconds, split into 10–16 scenes. Each scene lists the setting, the stick figures (their action, expression, hat, prop and speech bubble), the objects and the camera move. Claude also writes an SEO title, description, tags and hashtags, and an on-screen hook line. It reads `history.json` so it never repeats a premise.
 3. **Voices each scene** with free Microsoft Edge neural voices (`edge-tts`), so the animation cuts exactly when the narration moves on.
-4. **Animates it** (`animate.py`, Cairo). The look is "2.5D": heads shaded like spheres, limbs shaded like tubes, soft shadows and a perspective floor. It adds parallax camera moves (zoom, pan, shake), pop-in animation, scene-cut flashes, a top progress bar, and a big hook line for the first 2.5 seconds. Captions highlight each word as it is spoken.
+4. **Animates it** (`animate.py`, Cairo) with chunky, blocky game-style avatars: cube heads and block limbs in 3D shading, soft shadows and a perspective floor. Every character has its own voice. It adds parallax camera moves (zoom, pan, shake), pop-in animation, scene-cut flashes, a top progress bar, and a big hook line for the first 2.5 seconds. Captions highlight each word as it is spoken.
 5. **Uploads to YouTube** with the SEO metadata, marked as AI-generated (`containsSyntheticMedia`). The MP4 is also kept as a workflow download for 14 days.
+
+**Every video uses a different random template** (`templates.py`, saved to `template.json`): caption font, size, colour, words per caption, boxed or outlined style and tilt; hook style; scene transitions (flash, zoom punch, wipe, dip to black); camera energy; progress bar; vignette and colour grade; narrator voice and speed; character voices; and sound-effect volume. Whoosh effects play on every cut, and a hit plays on the hook.
+
+The dialogue is high-energy: big specific stakes, escalation, a re-hook every few seconds, and characters who argue and react in their own voices.
 
 Retention tricks built in: a hook within the first 3 seconds, a new scene every 3–5 seconds, open loops, a twist at the end, and a last line that loops back to the first.
 

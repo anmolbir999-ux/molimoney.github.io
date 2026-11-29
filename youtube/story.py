@@ -56,7 +56,8 @@ class SceneObject(BaseModel):
 
 
 class Scene(BaseModel):
-    narration: str = Field(description="What the narrator says during this scene: 1-2 short sentences")
+    speaker: str = Field(description="'narrator', or the exact name of the character who says this line out loud")
+    narration: str = Field(description="The spoken line for this scene: 1-2 short, punchy sentences (no quote marks)")
     setting: Setting
     characters: list[Character] = Field(description="0-3 stick figures")
     objects: list[SceneObject] = Field(description="0-4 objects that make the moment readable")
@@ -66,7 +67,7 @@ class Scene(BaseModel):
 class Story(BaseModel):
     title: str = Field(description="SEO YouTube title under 70 chars: front-load the main search keyword, spark curiosity, honest")
     hook: str = Field(description="On-screen hook text for the first 2 seconds, max 7 words, e.g. 'He ignored ONE rule...'")
-    scenes: list[Scene] = Field(description="10-16 scenes. Scene 1's narration IS the spoken hook. Total narration 150-190 words")
+    scenes: list[Scene] = Field(description="12-18 scenes. Scene 1's line IS the spoken hook. Total spoken words 150-200")
     description: str = Field(description="SEO description: first line repeats main keyword naturally; 3-4 sentences; end with a question to drive comments")
     tags: list[str] = Field(description="12-15 YouTube tags mixing broad and long-tail search phrases")
     hashtags: list[str] = Field(description="3-5 hashtags without the # sign, first one 'shorts'")
@@ -74,6 +75,16 @@ class Story(BaseModel):
 
 
 SYSTEM = """You write and storyboard original animated stick-figure story Shorts (~60 seconds narrated).
+
+DELIVERY: HIGH-ENERGY CREATOR STYLE
+- Talk like a hyped-up challenge/stunt YouTuber: fast, loud, punchy. Short sentences. Zero filler.
+- Big, specific stakes and numbers: "$10,000", "100 days", "24 hours", "only 1 of them survives", countdowns.
+- Escalate constantly: every few scenes the stakes go UP ("But that was nothing.", "And then it got WAY worse.").
+- Re-hook every ~8 seconds with a mini cliffhanger so nobody swipes away.
+- Characters talk! About 40-50% of scenes are spoken by a character (speaker = their name) as dialogue,
+  reacting, arguing, bargaining, panicking. The narrator ties it together. Characters' speech bubbles carry
+  2-4 word punchlines ("NO WAY", "I QUIT", "RUN!").
+- Do not mention or imitate any real YouTuber by name; the energy is the style, not a person.
 
 RETENTION RULES
 - Scene 1 narration is the hook: a single shocking or intriguing sentence that creates an open question in under 3 seconds. Never start with "Once upon a time" or a greeting.
@@ -84,6 +95,8 @@ RETENTION RULES
 
 STORYBOARD RULES
 - Use the given enums only. Keep each character's name, color and hat identical across scenes.
+- The characters are chunky blocky game-style avatars; give them bold distinct shirt colours.
+- When a character is the speaker, they must appear in that scene, usually with action "talk", "point", "shocked" or "celebrate".
 - Pick actions and expressions that act out the narration (shocked on the reveal, run when fleeing, etc.).
 - Objects make the scene readable at a glance (a lighthouse for a lighthouse story, a question_mark for a mystery beat).
 - Vary the camera: zoom_in on tension, shake on shocks, static for calm beats.

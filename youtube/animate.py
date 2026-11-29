@@ -12,6 +12,7 @@ FACE_INK = (0.11, 0.11, 0.12)
 
 POS_X = {"far_left": 225, "left": 375, "center": 540, "right": 705, "far_right": 855}
 STAGE_ZOOM = 1.32  # characters and objects are drawn bigger than the backdrop so they read on a phone
+TPL = None  # the per-video Template (see templates.py), set by render.py
 SIZE = {"small": 0.65, "medium": 1.0, "large": 1.25}
 
 # sky top, sky bottom, ground, dark?
@@ -265,6 +266,11 @@ def draw_object(cr, kind, x, s, t, ink, dark):
         poly(cr, [(-185, -255), (0, -420), (185, -255)]); shape(cr, (0.82, 0.3, 0.25), ink)
         cr.rectangle(-40, -140, 80, 140); shape(cr, (0.55, 0.35, 0.2), ink)
         cr.rectangle(60, -210, 65, 60); shape(cr, (1, 0.9, 0.5) if dark else (0.7, 0.88, 1), ink)
+        cr.restore()
+    elif kind == "tree" and TPL is not None:
+        cr.save(); cr.translate(x, g); cr.scale(s, s)
+        cr.rectangle(-26, -230, 52, 230); shape(cr, (0.5, 0.33, 0.2), ink)
+        cube(cr, 0 + math.sin(t * 1.3) * 3, -330, 230, 1, (0.3, 0.66, 0.3), ink, 7)
         cr.restore()
     elif kind == "tree":
         cr.save(); cr.translate(x, g); cr.scale(s, s)
@@ -635,13 +641,15 @@ def draw_speech(cr, s, x, y, t):
         return
     cr.save(); cr.translate(x, y); cr.scale(k, k)
     cr.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-    cr.set_font_size(42)
-    w = cr.text_extents(s).width + 56
-    rrect(cr, -w / 2, -110, w, 86, 30)
-    shape(cr, (1, 1, 1), FACE_INK, 6)
-    poly(cr, [(-14, -27), (14, -27), (0, 0)]); shape(cr, (1, 1, 1), FACE_INK, 6)
-    cr.rectangle(-16, -34, 32, 12); cr.set_source_rgb(1, 1, 1); cr.fill()
-    text(cr, s, 0, -67, 42, FACE_INK)
+    s = s.upper()
+    cr.set_font_size(48)
+    w = cr.text_extents(s).width + 60
+    cr.rotate(math.sin(t * 3) * 0.03)
+    rrect(cr, -w / 2, -118, w, 92, 30)
+    shape(cr, (1, 1, 1), FACE_INK, 7)
+    poly(cr, [(-16, -28), (16, -28), (0, 0)]); shape(cr, (1, 1, 1), FACE_INK, 7)
+    cr.rectangle(-18, -36, 36, 12); cr.set_source_rgb(1, 1, 1); cr.fill()
+    text(cr, s, 0, -72, 48, FACE_INK)
     cr.restore()
 
 
@@ -721,6 +729,154 @@ def draw_figure(cr, ch, x, t, dur, ink, dark):
         draw_speech(cr, ch.speech[:28], head[0], head[1] - HEAD - 30, t)
 
 
+# ---------------------------------------------------------------- blocky game-avatar figures
+
+LEG, LEG_W, ARM, ARM_W, BODY_H, BODY_W, CUBE = 150, 48, 140, 42, 138, 108, 108
+
+
+def block(cr, pivot, ang, d, w, length, rgb, ink, ow, sleeve=None, shoe=None):
+    """A shaded rectangular limb hanging from `pivot`, rotated by `ang` (0 = straight down)."""
+    cr.save()
+    cr.translate(*pivot); cr.rotate(-ang * d)
+    g = cairo.LinearGradient(-w / 2, 0, w / 2, 0)
+    g.add_color_stop_rgb(0, *(min(1, c * 0.75 + 0.25) for c in rgb))
+    g.add_color_stop_rgb(0.55, *rgb)
+    g.add_color_stop_rgb(1, *(c * 0.7 for c in rgb))
+    rrect(cr, -w / 2, -6, w, length + 6, 7); cr.set_source(g); cr.fill()
+    if sleeve:
+        rrect(cr, -w / 2, -6, w, length * 0.36, 7); cr.set_source_rgb(*sleeve); cr.fill()
+        cr.rectangle(w * 0.2, -6, w * 0.3, length * 0.36); cr.set_source_rgba(0, 0, 0, 0.18); cr.fill()
+    if shoe:
+        rrect(cr, -w / 2, length * 0.82, w, length * 0.18, 5); cr.set_source_rgb(*shoe); cr.fill()
+    rrect(cr, -w / 2, -6, w, length + 6, 7)
+    cr.set_source_rgb(*ink); cr.set_line_width(ow); cr.stroke()
+    cr.restore()
+    return (pivot[0] + math.sin(ang) * length * d, pivot[1] + math.cos(ang) * length)
+
+
+def cube(cr, cx, cy, size, d, rgb, ink, ow):
+    """A 3/4-view cube: shaded front face, lighter top face, darker side face."""
+    h = size / 2
+    dz = size * 0.22
+    top = [(cx - h, cy - h), (cx + h, cy - h), (cx + h + d * dz, cy - h - dz * 0.6), (cx - h + d * dz, cy - h - dz * 0.6)]
+    side_x = cx + h * d
+    side = [(side_x, cy - h), (side_x + d * dz, cy - h - dz * 0.6), (side_x + d * dz, cy + h - dz * 0.6), (side_x, cy + h)]
+    for pts, k in ((top, 1.12), (side, 0.72)):
+        poly(cr, pts); shape(cr, tuple(min(1, c * k) for c in rgb), ink, ow)
+    g = cairo.LinearGradient(cx - h, cy - h, cx + h, cy + h)
+    g.add_color_stop_rgb(0, *(min(1, c * 0.85 + 0.15) for c in rgb))
+    g.add_color_stop_rgb(1, *(c * 0.86 for c in rgb))
+    rrect(cr, cx - h, cy - h, size, size, 10); cr.set_source(g); cr.fill_preserve()
+    cr.set_source_rgb(*ink); cr.set_line_width(ow); cr.stroke()
+
+
+def block_hat(cr, cx, cy, size, d, hat, color, hair, ink, ow):
+    h = size / 2
+    if hat == "cap":
+        rrect(cr, cx - h - 4, cy - h - 18, size + 8, size * 0.38, 10); shape(cr, color, ink, ow)
+        rrect(cr, cx + (h - 6 if d > 0 else -h - 52), cy - h + size * 0.12, 58, 18, 6); shape(cr, color, ink, ow)
+    elif hat == "top_hat":
+        cr.rectangle(cx - h * 0.7, cy - h - 105, size * 0.7, 100); shape(cr, (0.12, 0.12, 0.14), ink, ow)
+        cr.rectangle(cx - h - 14, cy - h - 12, size + 28, 16); shape(cr, (0.12, 0.12, 0.14), ink, ow)
+        cr.rectangle(cx - h * 0.7, cy - h - 34, size * 0.7, 14); cr.set_source_rgb(*color); cr.fill()
+    elif hat == "beanie":
+        rrect(cr, cx - h - 6, cy - h - 30, size + 12, size * 0.5, 22); shape(cr, color, ink, ow)
+        cr.rectangle(cx - h - 6, cy - h + size * 0.08, size + 12, 16); shape(cr, tuple(c * 0.8 for c in color), ink, ow * 0.7)
+    elif hat in ("hair_spiky", "none"):
+        pts = [(cx - h - 4, cy - h + 22)]
+        n = 5 if hat == "hair_spiky" else 3
+        for i in range(n + 1):
+            x = cx - h - 4 + (size + 8) * i / n
+            pts.append((x, cy - h - (34 if hat == "hair_spiky" and i % 2 else 10)))
+        pts.append((cx + h + 4, cy - h + 22))
+        poly(cr, pts); shape(cr, hair, ink, ow)
+    elif hat == "hair_long":
+        rrect(cr, cx - h - 8, cy - h - 16, size + 16, size * 0.36, 12); shape(cr, hair, ink, ow)
+    elif hat == "bow":
+        rrect(cr, cx - h - 4, cy - h - 12, size + 8, size * 0.28, 10); shape(cr, hair, ink, ow)
+        draw_hat(cr, cx, cy + 8, d, "bow", color, ink)
+
+
+def draw_blocky(cr, ch, x, t, dur, ink, dark):
+    from templates import look_for
+    tpl = TPL
+    d = 1 if ch.facing == "right" else -1
+    p = pose_for(ch.action, t)
+    color = hex2rgb(ch.color, (0.9, 0.35, 0.3))
+    skin, pants, hair = look_for(ch.name, tpl.seed if tpl else 0)
+    ow = tpl.outline if tpl else 5
+    size = CUBE * (tpl.head_scale if tpl else 1)
+    outline = FACE_INK
+
+    if ch.action in ("walk", "run", "sneak"):
+        span = {"walk": 110, "run": 210, "sneak": 70}[ch.action]
+        x += d * (-span + 2 * span * min(t / max(dur, 0.1), 1))
+    x += p["dx"]
+    feet_y = GROUND - 4
+    hip = (x, feet_y - LEG + p["dy"] + (LEG * 0.62 if p["sit"] else 0))
+
+    if not p["rot"]:
+        lift = max(0.0, -p["dy"]) / 120
+        shadow(cr, x, GROUND + 4, 110 * (1 - 0.35 * lift), 0.34 * (1 - 0.5 * lift))
+    else:
+        shadow(cr, x - d * 150 * min(1, abs(p["rot"])), GROUND + 4, 230, 0.25)
+    cr.save()
+    if p["rot"]:
+        cr.translate(x, feet_y); cr.rotate(p["rot"] * d); cr.translate(-x, -feet_y)
+    if p["sit"]:
+        cr.rectangle(x - 80, hip[1] + 10, 160, 24); shape(cr, (0.6, 0.4, 0.25), outline, ow)
+        for sx in (x - 62, x + 62):
+            cr.rectangle(sx - 8, hip[1] + 34, 16, GROUND - hip[1] - 34); shape(cr, (0.5, 0.33, 0.2), outline, ow * 0.6)
+
+    shoe = tuple(c * 0.45 for c in pants)
+    off = LEG_W / 2 + 2
+    # legs (back one first, slightly darker)
+    block(cr, (x - d * off, hip[1]), p["lt"], d, LEG_W, LEG, tuple(c * 0.85 for c in pants), outline, ow, shoe=shoe)
+    block(cr, (x + d * off, hip[1]), p["rt"], d, LEG_W, LEG, pants, outline, ow, shoe=shoe)
+
+    # torso
+    cr.save(); cr.translate(*hip); cr.rotate(p["lean"] * d)
+    g = cairo.LinearGradient(-BODY_W / 2, 0, BODY_W / 2, 0)
+    g.add_color_stop_rgb(0, *(min(1, c * 0.75 + 0.25) for c in color))
+    g.add_color_stop_rgb(1, *(c * 0.72 for c in color))
+    rrect(cr, -BODY_W / 2, -BODY_H, BODY_W, BODY_H + 8, 10); cr.set_source(g); cr.fill_preserve()
+    cr.set_source_rgb(*outline); cr.set_line_width(ow); cr.stroke()
+    rrect(cr, -BODY_W / 2, -10, BODY_W, 22, 6); shape(cr, tuple(c * 0.8 for c in pants), outline, ow * 0.7)  # belt
+    cr.restore()
+    neck = (hip[0] + math.sin(p["lean"]) * BODY_H * d, hip[1] - math.cos(p["lean"]) * BODY_H)
+
+    # arms
+    sh_off = BODY_W / 2 + ARM_W / 2 - 2
+    a_back = p["la"] + 0.5 * p["lf"]
+    a_front = p["ra"] + 0.5 * p["rf"]
+    sleeve_b = tuple(c * 0.85 for c in color)
+    hb = block(cr, (neck[0] - d * sh_off, neck[1] + 14), a_back, d, ARM_W, ARM, tuple(c * 0.88 for c in skin), outline, ow, sleeve=sleeve_b)
+    hf = block(cr, (neck[0] + d * sh_off, neck[1] + 14), a_front, d, ARM_W, ARM, skin, outline, ow, sleeve=color)
+    if ch.prop != "none":
+        draw_prop(cr, ch.prop, hf, d, t, outline)
+
+    # head
+    head = (neck[0] + math.sin(p["lean"] + p["tilt"]) * (size / 2 + 6) * d,
+            neck[1] - math.cos(p["lean"] + p["tilt"]) * (size / 2 + 6))
+    if ch.hat == "hair_long":
+        rrect(cr, head[0] - size / 2 - 10 - d * 10, head[1] - size / 2 - 6, size + 20, size + 28, 12); shape(cr, hair, outline, ow)
+    cube(cr, head[0], head[1], size, d, skin, outline, ow)
+    draw_face(cr, head[0] - d * 4, head[1] + 4, d, ch.expression, p["mouth"], p["look"], t, scale_eyes=1.2)
+    block_hat(cr, head[0], head[1], size, d, ch.hat, color, hair, outline, ow)
+    if p["tears"]:
+        for i in range(2):
+            ty = head[1] + ((t * 160 + i * 50) % 110)
+            circle(cr, head[0] + d * (-8 + i * 36), ty, 8, fill=(0.4, 0.7, 1))
+    cr.restore()
+
+    if p["zzz"]:
+        for i in range(3):
+            k = (t * 0.7 + i / 3) % 1
+            text(cr, "Z", x + 60 + k * 70, GROUND - 120 - k * 200, 40 + 20 * k, ink)
+    if ch.speech and not p["rot"]:
+        draw_speech(cr, ch.speech[:30], head[0], head[1] - size / 2 - 40, t)
+
+
 # ---------------------------------------------------------------- frame
 
 def _layout(items):
@@ -735,20 +891,25 @@ def _layout(items):
     return out
 
 
-def draw_frame(cr, scene, idx: int, t: float, dur: float, total_t: float, total_dur: float, accent):
+def draw_frame(cr, scene, idx: int, t: float, dur: float, total_t: float, total_dur: float, accent, prev=None):
     p = t / max(dur, 0.01)
+    energy = TPL.camera_energy if TPL else 1.0
     cr.save()
+    tr = TPL.transition if TPL else "flash"
+    if idx > 0 and tr in ("punch", "flash_punch") and t < 0.22:
+        k = 1 + 0.14 * (1 - ease(t / 0.22))
+        cr.translate(W / 2, H / 2); cr.scale(k, k); cr.translate(-W / 2, -H / 2)
     z, panx, sx, sy = 1.0, 0.0, 0.0, 0.0
     if scene.camera == "zoom_in":
-        z = 1 + 0.22 * ease(p)
+        z = 1 + 0.22 * energy * ease(p)
     elif scene.camera == "zoom_out":
-        z = 1.22 - 0.22 * ease(p)
+        z = 1 + 0.22 * energy * (1 - ease(p))
     elif scene.camera == "pan_left":
-        panx = 70 - 140 * ease(p)
+        panx = (70 - 140 * ease(p)) * energy
     elif scene.camera == "pan_right":
-        panx = -70 + 140 * ease(p)
+        panx = (-70 + 140 * ease(p)) * energy
     elif scene.camera == "shake":
-        amp = 18 * max(0, 1 - t / 0.7) + 3
+        amp = (18 * max(0, 1 - t / 0.7) + 3) * energy
         sx, sy = math.sin(t * 61) * amp, math.cos(t * 47) * amp
     else:
         z = 1 + 0.04 * ease(p)  # subtle push so nothing is ever fully still
@@ -762,7 +923,8 @@ def draw_frame(cr, scene, idx: int, t: float, dur: float, total_t: float, total_
     dark = draw_background(cr, scene.setting, total_t, seed=idx * 7919 + 17)
     cr.restore()
     ink = (0.95, 0.95, 0.96) if dark else FACE_INK
-    cr.translate(W / 2, GROUND); cr.scale(STAGE_ZOOM, STAGE_ZOOM); cr.translate(-W / 2, -GROUND)
+    sz = TPL.stage_zoom if TPL else STAGE_ZOOM
+    cr.translate(W / 2, GROUND); cr.scale(sz, sz); cr.translate(-W / 2, -GROUND)
 
     sky = {"moon", "sun", "star", "ufo", "question_mark", "exclamation", "heart", "ghost", "clock", "window"}
     objs = sorted(_layout(scene.objects), key=lambda o: (o[0].kind not in ("mountain", "building", "lighthouse", "house"), o[0].kind in sky))
@@ -779,23 +941,34 @@ def draw_frame(cr, scene, idx: int, t: float, dur: float, total_t: float, total_
         cr.restore()
 
     for i, (ch, x) in enumerate(_layout(scene.characters)):
-        k = ease_out_back((t - 0.12 - i * 0.08) / 0.3) if idx == 0 or t < 0.5 else 1
+        was_there = prev is not None and any(c.name == ch.name for c in prev.characters)
+        k = 1 if was_there else ease_out_back((t - 0.12 - i * 0.08) / 0.3)
         if k < 0.02:  # a near-zero scale makes cairo's matrix singular
             continue
         cr.save(); cr.translate(x, GROUND); cr.scale(k, k); cr.translate(-x, -GROUND)
-        draw_figure(cr, ch, x, t, dur, ink, dark)
+        (draw_blocky if TPL is not None else draw_figure)(cr, ch, x, t, dur, ink, dark)
         cr.restore()
     cr.restore()
 
     # vignette for focus
     v = cairo.RadialGradient(W / 2, H * 0.55, H * 0.3, W / 2, H * 0.55, H * 0.75)
-    v.add_color_stop_rgba(0, 0, 0, 0, 0); v.add_color_stop_rgba(1, 0, 0, 0, 0.35)
+    v.add_color_stop_rgba(0, 0, 0, 0, 0); v.add_color_stop_rgba(1, 0, 0, 0, TPL.vignette if TPL else 0.35)
     cr.rectangle(0, 0, W, H); cr.set_source(v); cr.fill()
 
-    # scene cut flash
-    if t < 0.16 and idx > 0:
-        cr.rectangle(0, 0, W, H); cr.set_source_rgba(1, 1, 1, 0.55 * (1 - t / 0.16)); cr.fill()
+    # scene cut transition
+    if idx > 0:
+        if tr in ("flash", "flash_punch") and t < 0.16:
+            cr.rectangle(0, 0, W, H); cr.set_source_rgba(1, 1, 1, 0.6 * (1 - t / 0.16)); cr.fill()
+        elif tr == "blackdip" and t < 0.18:
+            cr.rectangle(0, 0, W, H); cr.set_source_rgba(0, 0, 0, 0.85 * (1 - t / 0.18)); cr.fill()
+        elif tr == "wipe" and t < 0.25:
+            k = ease(t / 0.25)
+            poly(cr, [(W * k * 1.4, 0), (W * 1.6, 0), (W * 1.6, H), (W * k * 1.4 - 300, H)])
+            cr.set_source_rgb(*accent); cr.fill()
 
     # retention progress bar
-    cr.rectangle(0, 0, W, 14); cr.set_source_rgba(0, 0, 0, 0.35); cr.fill()
-    cr.rectangle(0, 0, W * total_t / max(total_dur, 0.01), 14); cr.set_source_rgb(*accent); cr.fill()
+    where = TPL.progress if TPL else "top"
+    if where != "none":
+        y = 0 if where == "top" else H - 16
+        cr.rectangle(0, y, W, 16); cr.set_source_rgba(0, 0, 0, 0.35); cr.fill()
+        cr.rectangle(0, y, W * total_t / max(total_dur, 0.01), 16); cr.set_source_rgb(*accent); cr.fill()

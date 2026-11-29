@@ -1,5 +1,6 @@
-"""Turn a storyboard into a 1080x1920 animated Short: per-scene voiceover, stick-figure animation,
-word-by-word captions, an on-screen hook, a progress bar and optional background music."""
+"""Turn a storyboard into a 1080x1920 animated Short using a random per-video template:
+a voice for each character, blocky game-style avatars, word-by-word captions, an on-screen hook,
+sound effects on every cut, colour grading and optional background music."""
 
 import asyncio
 import json
@@ -10,17 +11,17 @@ from pathlib import Path
 import cairo
 import edge_tts
 
-from animate import H, W, draw_frame, hex2rgb
+import animate
+from animate import H, W, draw_frame
+from templates import HIGHLIGHTS, RGB, random_template
 
 FPS = 30
-VOICES = ["en-US-AndrewMultilingualNeural", "en-US-BrianMultilingualNeural",
-          "en-US-AvaMultilingualNeural", "en-US-ChristopherNeural"]
 MUSIC = Path(__file__).parent / "music"  # optional: your own royalty-free .mp3 tracks
 
 
-async def _speak(text: str, voice: str, mp3: Path) -> list[dict]:
+async def _speak(text: str, voice: str, rate: int, pitch: int, mp3: Path) -> list[dict]:
     words = []
-    comm = edge_tts.Communicate(text, voice, rate="+10%", boundary="WordBoundary")
+    comm = edge_tts.Communicate(text, voice, rate=f"+{rate}%", pitch=f"{pitch:+d}Hz", boundary="WordBoundary")
     with mp3.open("wb") as f:
         async for chunk in comm.stream():
             if chunk["type"] == "audio":
@@ -29,6 +30,10 @@ async def _speak(text: str, voice: str, mp3: Path) -> list[dict]:
                 words.append({"text": chunk["text"], "start": chunk["offset"] / 1e7,
                               "end": (chunk["offset"] + chunk["duration"]) / 1e7})
     return words
+
+
+def _ff(*args, cwd=None):
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *args], check=True, cwd=cwd)
 
 
 def _duration(path: Path) -> float:
@@ -47,93 +52,140 @@ def _esc(s: str) -> str:
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
-def _captions(words: list[dict], hook: str, duration: float, path: Path) -> None:
+def _captions(words, hook, duration, path: Path, tpl) -> None:
+    hl = HIGHLIGHTS[tpl.highlight]
+    hook_c = HIGHLIGHTS[tpl.hook_color]
+    cap_border = "3,14,0" if tpl.caption_box else "1,8,4"
+    hook_border = "3,18,0" if tpl.hook_box else "1,9,5"
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding",
-        "Style: Cap,DejaVu Sans,92,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,4,2,60,60,300,1",
-        "Style: Hook,DejaVu Sans,82,&H0000F5FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,9,5,8,70,70,190,1",
+        f"Style: Cap,{tpl.caption_font},{tpl.caption_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,"
+        f"100,100,0,0,{cap_border},2,60,60,{tpl.caption_margin},1",
+        f"Style: Hook,{tpl.caption_font},84,{hook_c if not tpl.hook_box else '&H00FFFFFF'},&H00FFFFFF,"
+        f"{'&H00000000' if not tpl.hook_box else hook_c.replace('&H00', '&H20')},&H00000000,-1,0,0,0,"
+        f"100,100,0,0,{hook_border},8,70,70,200,1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         f"Dialogue: 2,{_ts(0)},{_ts(min(2.6, duration))},Hook,,0,0,0,,"
-        "{\\fscx40\\fscy40\\t(0,180,\\fscx108\\fscy108)\\t(180,280,\\fscx100\\fscy100)}" + _esc(hook.upper()),
+        "{\\fscx40\\fscy40\\t(0,180,\\fscx110\\fscy110)\\t(180,280,\\fscx100\\fscy100)}" + _esc(hook.upper()),
     ]
-    groups = [words[i:i + 3] for i in range(0, len(words), 3)]
+    rnd = random.Random(tpl.seed)
+    n = tpl.caption_words
+    groups = []  # never let a caption group run across two scenes
+    for w in words:
+        if groups and len(groups[-1]) < n and groups[-1][-1]["scene"] == w["scene"]:
+            groups[-1].append(w)
+        else:
+            groups.append([w])
     for g_i, group in enumerate(groups):
         group_end = groups[g_i + 1][0]["start"] if g_i + 1 < len(groups) else duration
+        tilt = f"\\frz{rnd.uniform(-4, 4):.1f}" if tpl.caption_tilt else ""
         for w_i, word in enumerate(group):
             end = group[w_i + 1]["start"] if w_i + 1 < len(group) else group_end
             parts = []
             for k, other in enumerate(group):
                 txt = _esc(other["text"].upper())
-                parts.append("{\\c&H00F5FF&}" + txt + "{\\c&HFFFFFF&}" if k == w_i else txt)
-            pop = "{\\fscx115\\fscy115\\t(0,90,\\fscx100\\fscy100)}" if w_i == 0 else ""
-            lines.append(f"Dialogue: 0,{_ts(word['start'])},{_ts(end)},Cap,,0,0,0,,{pop}{' '.join(parts)}")
+                parts.append("{\\c&H" + hl[4:] + "&}" + txt + "{\\c&HFFFFFF&}" if k == w_i else txt)
+            pop = "\\fscx118\\fscy118\\t(0,90,\\fscx100\\fscy100)" if w_i == 0 else ""
+            lines.append(f"Dialogue: 0,{_ts(word['start'])},{_ts(end)},Cap,,0,0,0,,{{{tilt}{pop}}}{' '.join(parts)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _voiceover(story, out_dir: Path):
-    """Speak each scene separately so the animation cuts exactly when the narration moves on."""
-    voice = random.choice(VOICES)
+def _voiceover(story, tpl, out_dir: Path):
+    """Each scene is spoken separately (narrator or that character's own voice), so cuts match the lines."""
+    names = []
+    for sc in story.scenes:
+        for ch in sc.characters:
+            if ch.name.lower() not in names:
+                names.append(ch.name.lower())
+    rnd = random.Random(tpl.seed)
+    cast = {n: (tpl.character_voices[i % len(tpl.character_voices)], rnd.randint(-6, 8)) for i, n in enumerate(names)}
+
     timings, words, parts, t = [], [], [], 0.0
     for i, scene in enumerate(story.scenes):
+        voice, pitch = cast.get(scene.speaker.lower(), (tpl.narrator_voice, 0))
         mp3 = out_dir / f"scene{i:02d}.mp3"
-        w = asyncio.run(_speak(scene.narration, voice, mp3))
+        try:
+            w = asyncio.run(_speak(scene.narration, voice, tpl.voice_rate, pitch, mp3))
+        except edge_tts.exceptions.EdgeTTSException:  # a voice went away: fall back to a known one
+            w = asyncio.run(_speak(scene.narration, "en-US-AndrewMultilingualNeural", tpl.voice_rate, 0, mp3))
         dur = _duration(mp3)
         timings.append((t, dur))
-        words += [{**x, "start": x["start"] + t, "end": x["end"] + t} for x in w]
+        words += [{**x, "start": x["start"] + t, "end": x["end"] + t, "scene": i} for x in w]
         parts.append(mp3)
         t += dur
-    listfile = out_dir / "scenes.txt"
-    listfile.write_text("".join(f"file '{p.name}'\n" for p in parts))
-    voice_wav = out_dir / "voice.wav"
-    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
-                    "-i", listfile.name, "-ar", "44100", "-ac", "2", voice_wav.name], check=True, cwd=out_dir)
-    return voice_wav, timings, words, t
+    (out_dir / "scenes.txt").write_text("".join(f"file '{p.name}'\n" for p in parts))
+    _ff("-f", "concat", "-safe", "0", "-i", "scenes.txt", "-ar", "44100", "-ac", "2", "voice.wav", cwd=out_dir)
+    return timings, words, t
 
 
-def render(story, out_dir: Path) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    voice_wav, timings, words, total = _voiceover(story, out_dir)
-    total += 0.5
-    ass = out_dir / "captions.ass"
-    _captions(words, story.hook, total, ass)
-    mp4 = out_dir / "short.mp4"
-
+def _mix_audio(tpl, timings, total, out_dir: Path) -> None:
+    """Voice + a whoosh on every cut + a hit on the hook + optional music -> mix.wav."""
+    _ff("-f", "lavfi", "-i", "anoisesrc=d=0.45:c=pink:a=0.8", "-af",
+        "highpass=f=300,lowpass=f=5000,afade=t=in:d=0.18,afade=t=out:st=0.2:d=0.25", "whoosh.wav", cwd=out_dir)
+    _ff("-f", "lavfi", "-i", "sine=f=110:d=0.6", "-f", "lavfi", "-i", "sine=f=880:d=0.25", "-filter_complex",
+        "[0]afade=t=out:st=0.05:d=0.55,volume=1.6[a];[1]afade=t=out:d=0.25,volume=0.4[b];[a][b]amix=2:normalize=0",
+        "hit.wav", cwd=out_dir)
+    inputs = ["-i", "voice.wav", "-i", "whoosh.wav", "-i", "hit.wav"]
+    cuts = [start for start, _ in timings[1:]]
+    fc = [f"[1]asplit={max(len(cuts), 1)}" + "".join(f"[w{i}]" for i in range(max(len(cuts), 1)))]
+    mix = ["[0]"]
+    for i, c in enumerate(cuts):
+        ms = max(int((c - 0.12) * 1000), 0)
+        fc.append(f"[w{i}]adelay={ms}|{ms},volume={tpl.sfx_volume:.2f}[d{i}]")
+        mix.append(f"[d{i}]")
+    if not cuts:
+        fc.append("[w0]anullsink")
+    fc.append(f"[2]volume={tpl.sfx_volume * 1.6:.2f}[h]")
+    mix.append("[h]")
     music = sorted(MUSIC.glob("*.mp3")) if MUSIC.exists() else []
-    audio_in = ["-i", voice_wav.name]
     if music:
-        audio_in += ["-stream_loop", "-1", "-i", str(random.choice(music).resolve())]
-        afilter = ["-filter_complex", "[2:a]volume=0.10[m];[1:a][m]amix=inputs=2:duration=first[a]", "-map", "[a]"]
-    else:
-        afilter = ["-map", "1:a"]
+        inputs += ["-stream_loop", "-1", "-i", str(random.Random(tpl.seed).choice(music).resolve())]
+        fc.append(f"[3]volume={tpl.music_volume:.2f}[m]")
+        mix.append("[m]")
+    fc.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0,alimiter=limit=0.95[out]")
+    _ff(*inputs, "-filter_complex", ";".join(fc), "-map", "[out]", "-t", f"{total:.2f}", "-ar", "44100", "mix.wav",
+        cwd=out_dir)
+
+
+def render(story, out_dir: Path, tpl=None) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tpl = tpl or random_template()
+    (out_dir / "template.json").write_text(json.dumps(tpl.to_dict(), indent=2))
+    animate.TPL = tpl
+
+    timings, words, total = _voiceover(story, tpl, out_dir)
+    total += 0.5
+    _mix_audio(tpl, timings, total, out_dir)
+    _captions(words, story.hook, total, out_dir / "captions.ass", tpl)
 
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-         *audio_in, "-map", "0:v", *afilter, "-vf", f"ass={ass.name}",
+         "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", "mix.wav",
+         "-map", "0:v", "-map", "1:a",
+         "-vf", f"eq=saturation={tpl.saturation:.2f}:contrast={tpl.contrast:.2f},ass=captions.ass",
          "-t", f"{total:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", mp4.name],
+         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "short.mp4"],
         stdin=subprocess.PIPE, cwd=out_dir,
     )
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
-    accent = hex2rgb(story.background_color, (1, 0.85, 0.1))
-    accent = tuple(min(1, c * 0.5 + 0.5) for c in accent)
-    n_frames = int(total * FPS)
+    accent = RGB[tpl.progress_color]
     scene_i = 0
-    for f in range(n_frames):
+    for f in range(int(total * FPS)):
         t = f / FPS
         while scene_i + 1 < len(timings) and t >= timings[scene_i + 1][0]:
             scene_i += 1
         start, dur = timings[scene_i]
         cr = cairo.Context(surface)
         cr.set_source_rgb(1, 1, 1); cr.paint()
-        draw_frame(cr, story.scenes[scene_i], scene_i, t - start, dur, t, total, accent)
+        prev = story.scenes[scene_i - 1] if scene_i else None
+        draw_frame(cr, story.scenes[scene_i], scene_i, t - start, dur, t, total, accent, prev)
         surface.flush()
         ff.stdin.write(surface.get_data())
     ff.stdin.close()
     if ff.wait() != 0:
         raise RuntimeError("ffmpeg failed while encoding the video")
-    return mp4
+    return out_dir / "short.mp4"
