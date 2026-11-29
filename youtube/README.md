@@ -53,3 +53,17 @@ cd youtube && ANTHROPIC_API_KEY=... python make_video.py --no-upload
 
 ## Good to know
 YouTube won't monetize "mass-produced or repetitive" content. Fully templated daily uploads are at risk there, so vary the genres, voice and backgrounds over time.
+
+## Run it on your Android phone (optional)
+Instead of using GitHub Actions, the bot can run on your phone with [Termux](https://github.com/termux/termux-app).
+1. Install **Termux**, **Termux:API**, **Termux:Boot** and **Termux:Widget** from F-Droid. Don't use the Play Store versions; they're outdated.
+2. Open Termux and run:
+   ```
+   curl -fsSLO https://raw.githubusercontent.com/anmolbir999-ux/molimoney.github.io/main/youtube/termux/setup_termux.sh
+   bash setup_termux.sh
+   ```
+   The script installs everything, asks for your keys (stored only on the phone), schedules 4 videos a day, starts the scheduler again after a reboot, and adds a **Make Short** home-screen button. The first install compiles some packages and can take 20–40 minutes.
+3. Open Termux:Boot once. Set Termux's battery setting to **Unrestricted**.
+4. Disable the GitHub Actions workflow so the two schedules don't double-post.
+
+Videos are copied to `Movies/Shorts`, the log is at `~/shorts_bot.log`, and you get a notification after each run. Rendering on a phone is slower and uses battery, so keep the phone charging.
