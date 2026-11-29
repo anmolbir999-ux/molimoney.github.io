@@ -1249,6 +1249,7 @@
    * Trend projection: least-squares slope of log prices over the last `look` sessions, started from
    * today's price; the range widens with time using the stock's recent daily volatility (90% band).
    */
+  const CONE_Z = 1.8;
   function projection(c, look = 60, ahead = 10) {
     const y = c.slice(-look).map(Math.log), n = y.length, xm = (n - 1) / 2, ym = y.reduce((s, v) => s + v, 0) / n;
     let sxy = 0, sxx = 0; y.forEach((v, i) => { sxy += (i - xm) * (v - ym); sxx += (i - xm) ** 2; });
@@ -1259,7 +1260,9 @@
     const sdD = Math.sqrt(dr.reduce((s, v) => s + (v - dm) ** 2, 0) / (dr.length - 1));
     const p0 = c[c.length - 1];
     const path = [], lo = [], hi = [];
-    for (let k = 0; k <= ahead; k++) { const m = p0 * Math.exp(slope * k), w = 1.64 * sdD * Math.sqrt(k); path.push(m); lo.push(m * Math.exp(-w)); hi.push(m * Math.exp(w)); }
+    // band width: 1.8× the daily swing × √days. A normal-curve 1.64 held only ~87% of the time at session 10 in
+    // ~16,000 checks on 4 markets (real prices have fatter tails); 1.8 held 89.7% – the promised "9 in 10".
+    for (let k = 0; k <= ahead; k++) { const m = p0 * Math.exp(slope * k), w = CONE_Z * sdD * Math.sqrt(k); path.push(m); lo.push(m * Math.exp(-w)); hi.push(m * Math.exp(w)); }
     return { slopePct: (Math.exp(slope) - 1) * 100, r2, end: path[ahead], lo: lo[ahead], hi: hi[ahead], path, loPath: lo, hiPath: hi, look, ahead, volPct: sdD * 100 };
   }
 
@@ -1473,7 +1476,7 @@
   const api = { cost, sma, ema, rsi, macd, atr, STRATEGIES, FEATURES, parseYahoo, prepare, newState, run,
     diagnose, stats, equity, blocked, sharpe, newTrader, onBar, niftyLookup, resolve, REVIEW_EVERY,
     BRAIN_DEFAULTS, brainParams, SPACE, describeParams, neighbours, makeOptimizer, makeEvolver, randomParams, evaluate, periodStats, applyParams, paramKey, normParams,
-    predict, SIGNALS, signalMatrix, fillNow, NIFTY50, ROT_UNIVERSE, ROT_DEFAULTS, monteCarlo, taxRates, inNifty50, NIFTY50_HIST_END, newRot, rotRun, rotRank, trendForecast, trendStates, trendCalls, scoreCalls, predictAt, closesAfter, barsUpTo, _tf: { tfFeatures: (...a) => tfFeatures(...a), logitFit: (...a) => logitFit(...a) },
+    predict, SIGNALS, signalMatrix, fillNow, CONE_Z, NIFTY50, ROT_UNIVERSE, ROT_DEFAULTS, monteCarlo, taxRates, inNifty50, NIFTY50_HIST_END, newRot, rotRun, rotRank, trendForecast, trendStates, trendCalls, scoreCalls, predictAt, closesAfter, barsUpTo, _tf: { tfFeatures: (...a) => tfFeatures(...a), logitFit: (...a) => logitFit(...a) },
     migrate, pauseOn, isPaused, setPause, addTicker, removeTicker, QUICK, NORMAL, QUICK_PRESET, NORMAL_PRESET, BEAT_PRESET, allowedStrategies,
     begin, stepDays, skipTo, daysLeft, finish, newTraining, lessonsBefore, mistakesBefore, mergeMistakes, memBlock, teach, previewTeach, readBrain, importBrain, previewImport,
     adjustCapital, netCapital, cashTotal };

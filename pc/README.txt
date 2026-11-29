@@ -19,11 +19,17 @@ WHAT IT DOES
 - After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
     1. BRAIN account – the app's learning engine: picks a strategy per stock, learns "don't buy when…" rules,
        never repeats a noted mistake.
+    Paper money: about US$100,000 in each country's own currency (₹85 lakh, ¥1.5 crore, ₩14 crore, …), so every stock
+    can be bought – the earlier 1,000,000 for every currency was too little in Korea and Japan.
     2. CONE account – trades the graph prediction cone + the Buy/Sell call:
          BUY  at the next open when the call is Buy (4–5 of 5 checks), the 2-week cone points up and the stock is
               NOT in a downtrend – unless that kind of setup has been learned to lose.
          SELL when the price closes below the cone's lower edge (prediction failed), above its upper edge
-              (take the profit), when the call turns Sell, when the trend turns down, or after 20 sessions.
+              (take the profit), when the trend turns down, or after 40 sessions.
+         (Changed after checking your records: selling on a Sell call lost −3.9% on average and holding up to 40
+          sessions did best in tests – but NO version beat simply holding the same stocks, see below.)
+    3. JUST HOLD ALL 25 – the benchmark: every stock bought equally on day one and never touched. If the two trading
+       accounts can't beat this, the honest answer is that the trading isn't worth it.
   It also makes a prediction for every stock (cone, call, lean, trend) and scores each one 20 sessions later.
 - ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
@@ -33,6 +39,8 @@ START
 - Mac/Linux: bash pc/start-mac-linux.sh
 - Leave the window open. Set the PC to never sleep (Windows: Settings → System → Power → Sleep: Never).
   If it is closed or the PC restarts, just start it again – it continues where it stopped and catches up.
+- Only ONE copy can run on a data folder (two copies would damage each other's records). Starting it again just
+  opens the page of the copy that is already running.
 - To start automatically with Windows: press Win+R, type shell:startup, and put a shortcut to start-windows.bat there.
 
 WHERE THE RECORDS GO – the folder  moli-data  (next to the pc folder). Every file is plain .txt (tab-separated,
@@ -48,9 +56,11 @@ opens in Notepad or Excel):
   equity.txt                 each account's value vs the index after every close
   lessons.txt                setups the cone account learned to skip (or started using again)
   training_runs.txt          one line per training run: brain / cone / index return
-  training_trades.txt        every trade made in training
-  training_mistakes.txt      every losing training trade with what went wrong
-  training_predictions.txt   predictions scored in training
+  training_summary.txt       per run: EVERY training trade and prediction summed up – by exit reason, by setup
+                             (call score + cone + trend + lean), by prediction type, and how often the cone held
+  training_trades.txt        a 10% sample of training trades (MOLI_TRAIN_SAMPLE=1 to keep all)
+  training_mistakes.txt      a 10% sample of losing training trades with what went wrong
+  training_predictions.txt   a 10% sample of scored training predictions
   errors.txt                 problems (missing data, network) – usually harmless
   archive/*.txt.gz           older records: when a .txt file passes 20 MB it is compressed here (~5× smaller, still
                              plain text inside – open with 7-Zip) and a fresh file starts

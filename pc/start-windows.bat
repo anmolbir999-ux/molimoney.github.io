@@ -6,6 +6,7 @@ where node >nul 2>nul || (echo Node.js is not installed. Get it from https://nod
 title Moli PC trainer
 :loop
 node pc\moli-pc.js
+if %errorlevel%==3 exit /b 0
 echo Moli stopped - restarting in 30 seconds (close this window to stop for good)...
 timeout /t 30 /nobreak >nul
 goto loop
