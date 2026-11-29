@@ -59,6 +59,7 @@ const FILES = {
   tTrades: ['training_trades.txt', null], // same columns as trades.txt
   tMistakes: ['training_mistakes.txt', null],
   tPreds: ['training_predictions.txt', null], // same columns as prediction_results.txt
+  ltResults: ['longterm_results.txt', ['time_utc', 'study', 'what', 'period_or_case', 'measure', 'value']],
   tSummary: ['training_summary.txt', ['run', 'market', 'group', 'what', 'count', 'avg_return_pct_or_rate', 'win_pct']],
   lessons: ['lessons.txt', ['time_utc', 'market', 'lesson', 'bucket', 'trades', 'avg_return_pct', 'win_pct']],
   errors: ['errors.txt', ['time_utc', 'where', 'message']],
@@ -90,19 +91,23 @@ function rotate(f, head, why) {
   journal(`${f} ${why || `reached ${Math.round(size / 1048576)} MB`} – compressed into archive/${path.basename(out)} (${Math.round(fs.statSync(out).size / 1024)} KB) and started fresh`);
 }
 const checkedHead = new Set();
-function rec(key, row) {
+// In a training worker thread (pc/train-worker.js) nothing is written directly: records, learning and stats are
+// collected in SINK and applied by the main thread, so only one thread ever writes files or the shared memory.
+let SINK = null;
+function rec(key, row, keepRun = false) {
+  if (!keepRun && key[0] === 't' && key !== 'tRuns' && FILES[key][1] && FILES[key][1][0] === 'run') row = [curRun, ...row.slice(1)];
+  if (SINK) { SINK.push(['rec', key, row]); return; }
   const [f, head] = FILES[key], p = path.join(DATA, f);
   if (head && !checkedHead.has(f)) { // a file from an older version with different columns is archived, not mixed
     checkedHead.add(f);
     try { const first = fs.readFileSync(p, 'utf8').split('\n', 1)[0]; if (first && first !== head.join('\t')) { const keep = ROTATE_MB_NOW; ROTATE_MB_NOW = 0; rotate(f, head, 'had the columns of an older version'); ROTATE_MB_NOW = keep; } } catch (e) { /* new file */ }
   }
-  if (key[0] === 't' && key !== 'tRuns' && FILES[key][1] && FILES[key][1][0] === 'run') row = [curRun, ...row.slice(1)];
   if (!fs.existsSync(p) && head) fs.writeFileSync(p, head.join('\t') + '\n');
   fs.appendFileSync(p, row.map(clean).join('\t') + '\n');
   if (++recWrites % 500 === 0) for (const [k, [ff, hh]] of Object.entries(FILES)) if (k !== 'journal') rotate(ff, hh);
 }
 const nowIso = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
-function journal(msg) { const line = `[${nowIso()} UTC] ${msg}`; console.log(line); fs.appendFileSync(path.join(DATA, FILES.journal[0]), line + '\n'); }
+function journal(msg) { if (SINK) { SINK.push(['journal', msg]); return; } const line = `[${nowIso()} UTC] ${msg}`; console.log(line); fs.appendFileSync(path.join(DATA, FILES.journal[0]), line + '\n'); }
 function oops(where, e) { rec('errors', [nowIso(), where, e && e.message ? e.message : String(e)]); console.error(`! ${where}: ${e && e.message}`); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const breathe = () => new Promise((r) => setImmediate(r)); // let the web page answer during long calculations
@@ -220,6 +225,7 @@ function coneLesson(t) {
 }
 /** Feed a closed cone trade into what the account learns; may create or remove a "skip this setup" lesson. */
 function learnFrom(mid, t, source) {
+  if (SINK) { SINK.push(['learn', mid, t, source]); return; }
   const k = `${mid}::${t.info.bucket}`, B = learn.buckets[k] || (learn.buckets[k] = { n: 0, sum: 0, wins: 0, sq: 0 });
   B.n++; B.sum += t.ret; B.sq = (B.sq || 0) + t.ret * t.ret; if (t.ret > 0) B.wins++;
   // judge a setup only on clear evidence: enough trades AND an average loss that is unlikely to be luck (t below −2).
@@ -386,14 +392,15 @@ function scorePrediction(file, statKey, mid, x, b, i) { // x.lo/x.hi/x.px are re
   if (file === 'tPreds') {
     aggAdd('prediction', `call_${x.call}|trend_${x.tr || '?'}|lean_${x.lean}`, r(20), r(20) > 0);
     aggAdd('cone', 'price inside cone at session 10', in10 ? 1 : 0, in10);
-    if (Math.random() >= TRAIN_SAMPLE) { scoreStats(statKey, mid, x, in10, inside, r, callRight); return; }
+    if (Math.random() >= TRAIN_SAMPLE) { scoreStats(statKey, mid, x, in10, inside, r(20), callRight); return; }
   }
   rec(file, [nowIso(), mid, x.sym, x.d, x.px, x.call, x.score, x.lean, x.tc, r(5), r(10), r(20), inside, in10 ? 1 : 0, above, below, callRight == null ? '' : callRight ? 1 : 0, leanRight == null ? '' : leanRight ? 1 : 0, trendRight == null ? '' : trendRight ? 1 : 0]);
-  scoreStats(statKey, mid, x, in10, inside, r, callRight);
+  scoreStats(statKey, mid, x, in10, inside, r(20), callRight);
 }
-function scoreStats(statKey, mid, x, in10, inside, r, callRight) {
+function scoreStats(statKey, mid, x, in10, inside, r20, callRight) {
+  if (SINK) { SINK.push(['score', statKey, mid, { call: x.call }, in10, inside, r20, callRight]); return; }
   const S = stats[statKey][mid] = stats[statKey][mid] || { n: 0, in10: 0, inside: 0, buyN: 0, buyRight: 0, sellN: 0, sellRight: 0, up20: 0 };
-  S.n++; S.in10 += in10 ? 1 : 0; S.inside += inside; S.up20 += r(20) > 0 ? 1 : 0;
+  S.n++; S.in10 += in10 ? 1 : 0; S.inside += inside; S.up20 += r20 > 0 ? 1 : 0;
   if (x.call === 'buy') { S.buyN++; S.buyRight += callRight ? 1 : 0; } else if (x.call === 'sell') { S.sellN++; S.sellRight += callRight ? 1 : 0; }
 }
 
@@ -438,11 +445,64 @@ async function intraday(m, st) {
 
 // ------------------------------------------------------------------ training on the past (runs whenever there is spare time)
 let trainTurn = 0;
-async function trainingJob() {
+const nextRun = () => { stats.runSeq = Math.max(stats.runSeq || 0, stats.training.runs || 0) + 1; return stats.runSeq; };
+function trainStats(mid, r) {
+  if (SINK) { SINK.push(['train', mid, r]); return; }
+  const T = stats.training; T.runs++; T[mid] = T[mid] || { runs: 0, brainSum: 0, coneSum: 0, idxSum: 0, brainTrades: 0, coneTrades: 0, coneWins: 0 };
+  const X = T[mid]; X.runs++; X.brainSum += r.brain; X.coneSum += r.cone; X.idxSum += r.idx; X.holdSum = (X.holdSum || 0) + (r.hold || 0); X.holdN = (X.holdN || 0) + (r.hold == null ? 0 : 1);
+  X.brainTrades += r.bt; X.coneTrades += r.ct; X.coneWins += r.cw;
+  saveShared();
+}
+/** Worker side: run one training job and return everything it would have written. */
+async function trainInWorker(job) {
+  SINK = []; const m = ALL_MARKETS.find((x) => x.id === job.market);
+  let ran = false; try { ran = await trainingJob(m, job.run); } catch (e) { SINK.push(['error', e.message]); }
+  const out = SINK; SINK = null; return { ran, out };
+}
+/** Main side: apply a worker's results in order (records, learning, stats, journal). */
+function applyWorker(res) {
+  for (const e of res.out) {
+    if (e[0] === 'rec') rec(e[1], e[2], true);
+    else if (e[0] === 'journal') journal(e[1]);
+    else if (e[0] === 'learn') learnFrom(e[1], e[2], e[3]);
+    else if (e[0] === 'score') scoreStats(...e.slice(1));
+    else if (e[0] === 'train') trainStats(e[1], e[2]);
+    else if (e[0] === 'error') oops('training (worker)', new Error(e[1]));
+  }
+  saveShared();
+}
+// ------------------------------------------------------------------ training pool: uses several CPU cores at once
+// i5-10th gen = 4 cores / 8 threads → 3 training threads; the main thread stays free for live trading and the page.
+const os = require('os');
+const POOL = Math.max(1, +(process.env.MOLI_WORKERS || Math.min(4, Math.floor((os.cpus() || []).length / 2) - 1) || 1));
+const pool = { workers: [], busy: new Set() };
+function startPool() {
+  if (pool.workers.length || POOL < 2) return;
+  const { Worker } = require('worker_threads');
+  for (let i = 0; i < POOL; i++) {
+    const w = new Worker(path.join(__dirname, 'train-worker.js'), { env: { ...process.env, MOLI_DATA: DATA } });
+    w.on('error', (e) => oops('training thread', e));
+    pool.workers.push(w);
+  }
+  journal(`Training uses ${POOL} CPU threads in parallel (MOLI_WORKERS to change)`);
+}
+/** Give every idle thread a job (a different market each); resolves when ANY job finishes. */
+function poolStep() {
+  const jobs = [];
+  for (const w of pool.workers) {
+    if (pool.busy.has(w) || !MARKETS.length) continue;
+    pool.busy.add(w);
+    const m = MARKETS[trainTurn++ % MARKETS.length], run = nextRun();
+    jobs.push(new Promise((ok) => { w.once('message', (res) => { pool.busy.delete(w); try { applyWorker(res); } catch (e) { oops('training results', e); } ok(res.ran); }); w.postMessage({ market: m.id, run }); }));
+  }
+  return jobs;
+}
+let inflight = [];
+async function trainingJob(forced, runNo) {
   if (!MARKETS.length) return false;
-  const m = MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
+  const m = forced || MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
   ctl.busy = `Training on ${m.name}'s past`;
-  curRun = (stats.training.runs || 0) + 1; runAgg = {};
+  curRun = runNo || nextRun(); runAgg = {};
   let idx = await history(m.index); const data = {};
   for (const s of m.stocks) { try { const d = await history(s); if (d.bars.d.length > 800) data[s] = d; } catch (e) { /* skip */ } }
   const syms = Object.keys(data); if (syms.length < 3) return false;
@@ -486,9 +546,7 @@ async function trainingJob() {
   for (const [group, keys] of Object.entries(runAgg || {})) for (const [key, A] of Object.entries(keys)) rec('tSummary', [curRun, m.id, group, key, A.n, A.sum / A.n, (A.wins / A.n) * 100]);
   runAgg = null;
   rec('tRuns', [curRun, nowIso(), m.id, a, z, ps.ret, coneRet, idxRet, holdRet, bt.length, win(bt), ct.length, win(ct), (bst.learning.mistakes || []).length, Math.round((Date.now() - t0) / 1000)]);
-  const T = stats.training; T.runs++; T[m.id] = T[m.id] || { runs: 0, brainSum: 0, coneSum: 0, idxSum: 0, brainTrades: 0, coneTrades: 0, coneWins: 0 };
-  const X = T[m.id]; X.runs++; X.brainSum += ps.ret; X.coneSum += coneRet; X.idxSum += idxRet; X.holdSum = (X.holdSum || 0) + (holdRet || 0); X.holdN = (X.holdN || 0) + (holdRet == null ? 0 : 1); X.brainTrades += bt.length; X.coneTrades += ct.length; X.coneWins += ct.filter((t) => t.ret > 0).length;
-  saveShared();
+  trainStats(m.id, { brain: ps.ret, cone: coneRet, idx: idxRet, hold: holdRet, bt: bt.length, ct: ct.length, cw: ct.filter((t) => t.ret > 0).length });
   journal(`Training ${m.name} ${a} → ${z}: brain ${pct(ps.ret)}, cone ${pct(coneRet)}, just holding all ${pct(holdRet)}, index ${pct(idxRet)} · ${bt.length + ct.length} trades · ${Math.round((Date.now() - t0) / 1000)}s`);
   return true;
 }
@@ -517,17 +575,32 @@ function report() {
   const bk = Object.entries(learn.buckets).filter(([, b]) => b.n >= 10).sort((a, b) => a[1].sum / a[1].n - b[1].sum / b[1].n);
   L.push('', 'CONE SETUPS – worst and best (all trades, live + training)', ['market::setup', 'trades', 'avg return', 'win', 'skipped?'].join('\t'));
   for (const [k, b] of (bk.length <= 20 ? bk : [...bk.slice(0, 10), ...bk.slice(-10)])) L.push([k, b.n, pct(b.sum / b.n), f(b.wins, b.n), learn.blocked[k] ? 'SKIPPED' : ''].join('\t'));
+  L.push('', `LONG-TERM INVESTING LAB: see longterm_summary.txt (updated ${stats.labAt ? stats.labAt.slice(0, 16).replace('T', ' ') + ' UTC' : 'soon'}) – SIP vs lump sum, panic-selling, spreading across countries, fees, missing the best days, stocks + gold.`);
   L.push('', 'FILES: journal.txt (everything in words) · trades.txt · mistakes.txt · predictions.txt · prediction_results.txt · cone_live.txt · equity.txt · training_runs.txt · training_trades.txt · training_mistakes.txt · training_predictions.txt · lessons.txt · errors.txt');
   const txt = L.join('\n') + '\n';
   fs.writeFileSync(path.join(DATA, 'report.txt'), txt);
   return txt;
 }
 
+// ------------------------------------------------------------------ long-term investing lab (pc/longterm.js), refreshed daily
+let labText = null;
+async function runLongTerm() {
+  ctl.busy = 'Long-term investing lab';
+  const r = await require('./longterm.js').runLab(history);
+  const p = path.join(DATA, FILES.ltResults[0]); try { fs.unlinkSync(p); } catch (e) { /* first run */ } // latest results only
+  for (const row of r.rows) rec('ltResults', [nowIso(), ...row]);
+  fs.writeFileSync(path.join(DATA, 'longterm_summary.txt'), r.text); labText = r.text;
+  stats.labAt = new Date().toISOString(); saveShared();
+  journal('Long-term investing lab updated – see longterm_summary.txt or the Long-term tab');
+}
+
 // ------------------------------------------------------------------ web page (http://localhost:8765)
 const statusCache = {}; // market id → { open, last, checked }
 const uiCache = {};     // market id → slim copy of the market state for the page
 function slim(m) {
-  const f = path.join(STATE, `${m.id}.json`); let mt = 0; try { mt = fs.statSync(f).mtimeMs; } catch (e) { return null; }
+  let mt = 0; // the saved memory is <market>.json.gz (older versions: .json)
+  for (const f of [`${m.id}.json.gz`, `${m.id}.json`]) { try { mt = fs.statSync(path.join(STATE, f)).mtimeMs; break; } catch (e) { /* try the next name */ } }
+  if (!mt) return null;
   if (uiCache[m.id] && uiCache[m.id].mt === mt) return uiCache[m.id];
   const S = marketState(m);
   return (uiCache[m.id] = { mt, summary: S.summary || null, charts: S.charts || {}, pending: S.cone ? S.cone.pending : {}, pos: S.cone ? S.cone.pos : {}, cash: S.cone ? S.cone.cash : null, live: S.live ? S.live.lastLog : {} });
@@ -545,7 +618,7 @@ function startServer() {
       if (u.pathname === '/api/overview') {
         const chosen = new Set(MARKETS.map((m) => m.id));
         return send(res, 200, { started: stats.started, now: new Date().toISOString(), trainingRuns: stats.training.runs, skipped: Object.keys(learn.blocked).length, ctl, dataDir: DATA,
-          markets: ALL_MARKETS.map((m) => { const x = chosen.has(m.id) ? slim(m) : null; return { id: m.id, name: m.name, ccy: m.ccy, chosen: chosen.has(m.id), stocks: m.stocks.length, status: statusCache[m.id] || null, summary: x && x.summary, pending: x ? Object.entries(x.pending).map(([k, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${k}`) : [], holding: x ? Object.keys(x.pos) : [] }; }) });
+          markets: ALL_MARKETS.map((m) => { const x = chosen.has(m.id) ? slim(m) : null; return { id: m.id, name: m.name, ccy: m.ccy, chosen: chosen.has(m.id), stocks: m.stocks.length, train: stats.training[m.id] || null, tp: stats.tpreds[m.id] || null, status: statusCache[m.id] || null, summary: x && x.summary, pending: x ? Object.entries(x.pending).map(([k, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${k}`) : [], holding: x ? Object.keys(x.pos) : [] }; }) });
       }
       if (u.pathname === '/api/market') {
         const m = ALL_MARKETS.find((x) => x.id === u.searchParams.get('id')); if (!m) return send(res, 404, { error: 'unknown market' });
@@ -554,6 +627,9 @@ function startServer() {
           trades: tail('trades.txt', 40, (l) => l.split('\t')[1] === m.id), lessons: tail('lessons.txt', 20, (l) => l.split('\t')[1] === m.id), stats: { live: stats.preds[m.id] || null, training: stats.tpreds[m.id] || null, runs: stats.training[m.id] || null } });
       }
       if (u.pathname === '/api/report') return send(res, 200, report(), 'text/plain');
+      if (u.pathname === '/api/equity') { const id = u.searchParams.get('id'); return send(res, 200, tail('equity.txt', 4000, (l) => l.split('\t')[1] === id)); }
+      if (u.pathname === '/api/longterm-data') return send(res, 200, tail('longterm_results.txt', 5000));
+      if (u.pathname === '/api/longterm') { let t = labText; try { t = t || fs.readFileSync(path.join(DATA, 'longterm_summary.txt'), 'utf8'); } catch (e) { /* not run yet */ } return send(res, 200, t || 'The long-term lab runs within a few minutes of starting (it downloads long price histories first).', 'text/plain'); }
       const txtFiles = () => fs.readdirSync(DATA).filter((f) => f.endsWith('.txt')).sort();
       const archFiles = () => { try { return fs.readdirSync(path.join(DATA, 'archive')).filter((f) => f.endsWith('.txt.gz')).sort().map((f) => 'archive/' + f); } catch (e) { return []; } };
       if (u.pathname === '/api/files') return send(res, 200, [...txtFiles(), ...archFiles()].map((f) => { const st = fs.statSync(path.join(DATA, f)); return { name: f, kb: Math.round(st.size / 1024), modified: st.mtime.toISOString() }; }));
@@ -658,24 +734,33 @@ async function main() {
   for (const f of fs.readdirSync(CACHE).filter((x) => x.endsWith('.json'))) { const p = path.join(CACHE, f); freed += fs.statSync(p).size; fs.unlinkSync(p); }
   if (freed > 1048576) journal(`Saved ${Math.round(freed / 1048576)} MB by compressing old data`);
   journal(`Moli PC trainer started – ${MARKETS.length} markets (${MARKETS.map((m) => m.id).join(', ')}), data folder ${DATA}`);
-  if (cmd !== 'once') startServer();
+  if (cmd !== 'once') { startServer(); startPool(); }
   let lastReport = 0;
   do {
     const until = Date.now() + LOOP_MIN * 60e3; ctl.checkNow = false; ctl.nextCheck = new Date(until).toISOString();
     if (!ctl.paused) await pass();
     if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } }
+    if (!ctl.paused && (!stats.labAt || Date.now() - Date.parse(stats.labAt) > 864e5)) { try { await runLongTerm(); } catch (e) { oops('long-term lab', e); } }
     // spare time until the next market check → train on the past (Pause / Training off / Check now from the web page)
     do {
       if (stopping || ctl.checkNow) break;
       if (ctl.paused) { ctl.busy = 'Paused'; await nap(3000); continue; }
       if (!ctl.training) { ctl.busy = 'Waiting for the next market check (training off)'; await nap(5000); continue; }
       ctl.busy = 'Training on the past'; let ran = false;
-      try { ran = await trainingJob(); } catch (e) { oops('training', e); }
+      if (pool.workers.length) { // parallel: keep every thread busy, wake up whenever one finishes (or after 5 s to check controls)
+        inflight.push(...poolStep());
+        ctl.busy = `Training on the past (${pool.busy.size} threads)`;
+        const done = await Promise.race([Promise.race(inflight.map((p) => p.then((r) => ({ r, p })))), sleep(5000).then(() => null)]);
+        if (done) { inflight = inflight.filter((p) => p !== done.p); ran = true; } else ran = true;
+      } else {
+        try { ran = await trainingJob(); } catch (e) { oops('training', e); }
+      }
       if (!ran) { ctl.busy = 'Waiting'; await nap(20000); }
     } while (cmd !== 'once' && Date.now() < until);
     if (cmd === 'once') { report(); break; }
   } while (!stopping);
+  for (const w of pool.workers) w.terminate();
   saveShared(); journal('Stopped.');
 }
-if (require.main === module) main().catch((e) => { oops('main', e); process.exit(1); });
-module.exports = { intraday, dailyCycle, trainingJob, report, marketState, MARKETS };
+if (require.main === module && !process.env.MOLI_WORKER) main().catch((e) => { oops('main', e); process.exit(1); });
+module.exports = { intraday, dailyCycle, trainingJob, trainInWorker, report, marketState, MARKETS };
