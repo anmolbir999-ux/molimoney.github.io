@@ -29,10 +29,14 @@ refreshMarkets();
 
 const DATA = process.env.MOLI_DATA || path.join(__dirname, '..', 'moli-data');
 const STATE = path.join(DATA, 'state'), CACHE = path.join(DATA, 'cache');
-const CAPITAL = 1000000;              // paper money per account, in each market's own currency
+const CAPITAL = 1000000;              // fallback paper money; each market sets its own (≈ US$100,000 locally) in markets.js
+const capOf = (m) => (m && m.capital) || CAPITAL;
 const LOOP_MIN = +(process.env.MOLI_LOOP_MIN || 10); // how often markets are checked (minutes)
 const COST = 0.10, SLIP = 0.05;       // cone account: % per side for fees/taxes and slippage (generic, not country-exact)
-const CONE_DAYS = 10, HOLD_MAX = 20;  // cone horizon and the cone account's time limit (sessions)
+const CONE_DAYS = 10;                 // cone horizon (sessions)
+/** The cone account's rules – chosen from tests on past data (see the comment where they were last changed). */
+const RULES = { sellOnSellCall: true, sellBelowCone: true, sellAboveCone: true, holdMax: 20, coneZ: 1.64 };
+const HOLD_MAX = RULES.holdMax;
 for (const d of [DATA, STATE, CACHE]) fs.mkdirSync(d, { recursive: true });
 
 // ------------------------------------------------------------------ text files (tab-separated, one line per record)
@@ -48,6 +52,7 @@ const FILES = {
   tTrades: ['training_trades.txt', null], // same columns as trades.txt
   tMistakes: ['training_mistakes.txt', null],
   tPreds: ['training_predictions.txt', null], // same columns as prediction_results.txt
+  tSummary: ['training_summary.txt', ['run', 'market', 'group', 'what', 'count', 'avg_return_pct_or_rate', 'win_pct']],
   lessons: ['lessons.txt', ['time_utc', 'market', 'lesson', 'bucket', 'trades', 'avg_return_pct', 'win_pct']],
   errors: ['errors.txt', ['time_utc', 'where', 'message']],
 };
@@ -172,11 +177,12 @@ const trendOf = (P) => (P.trend && P.trend.now) || '?';
 const bucketOf = (P) => `score${P.call ? P.call.score : '?'}|cone_${P.proj.slopePct > 0 ? 'up' : 'down'}|trend_${trendOf(P)}|lean_${P.outlook.lean}`;
 /** The cone account's buy rule: Buy call + cone pointing up + the stock not in a downtrend. */
 const wantsBuy = (P) => !!(P && P.call && P.call.call === 'buy' && P.proj.slopePct > 0 && trendOf(P) !== 'down');
-function newCone(n) { return { cash: CAPITAL, slice: CAPITAL / n, pos: {}, pending: {}, lastDate: null, equity: [], start: null }; }
+function newCone(n, cap = CAPITAL) { return { cash: cap, capital: cap, slice: cap / n, pos: {}, pending: {}, lastDate: null, equity: [], start: null }; }
 /** The cone in REAL traded prices: predictions use dividend-adjusted prices, so divide by f = adjusted/real on that day. */
 function coneInfo(P, f = 1) {
+  const sc = RULES.coneZ / 1.64, mid = P.proj.path, widen = (v, k) => mid[k] * Math.pow(v / mid[k], sc);
   return { score: P.call ? P.call.score : null, call: P.call ? P.call.call : null, lean: P.outlook.lean, trend: P.trend ? P.trend.now : '',
-    slope: P.proj.slopePct, lo: P.proj.loPath.map((v) => v / f), hi: P.proj.hiPath.map((v) => v / f), price: P.price / f, bucket: bucketOf(P) };
+    slope: P.proj.slopePct, lo: P.proj.loPath.map((v, k) => widen(v, k) / f), hi: P.proj.hiPath.map((v, k) => widen(v, k) / f), price: P.price / f, bucket: bucketOf(P) };
 }
 function coneBuy(C, sym, px, date, info, how) {
   const p = px * (1 + SLIP / 100), budget = Math.min(C.slice, C.cash), q = Math.floor(budget / (p * (1 + COST / 100)));
@@ -207,11 +213,13 @@ function coneLesson(t) {
 }
 /** Feed a closed cone trade into what the account learns; may create or remove a "skip this setup" lesson. */
 function learnFrom(mid, t, source) {
-  const k = `${mid}::${t.info.bucket}`, B = learn.buckets[k] || (learn.buckets[k] = { n: 0, sum: 0, wins: 0 });
-  B.n++; B.sum += t.ret; if (t.ret > 0) B.wins++;
-  const avg = B.sum / B.n;
-  if (!learn.blocked[k] && B.n >= 20 && avg < -0.5) { learn.blocked[k] = true; rec('lessons', [nowIso(), mid, 'SKIP this setup from now on', t.info.bucket, B.n, avg, (B.wins / B.n) * 100]); journal(`${mid}: learned to skip "${t.info.bucket}" (${B.n} trades averaged ${pct(avg)}) – from ${source}`); }
-  else if (learn.blocked[k] && B.n >= 40 && avg >= 0) { delete learn.blocked[k]; rec('lessons', [nowIso(), mid, 'use this setup again', t.info.bucket, B.n, avg, (B.wins / B.n) * 100]); journal(`${mid}: un-learned the skip for "${t.info.bucket}" (now ${pct(avg)} over ${B.n})`); }
+  const k = `${mid}::${t.info.bucket}`, B = learn.buckets[k] || (learn.buckets[k] = { n: 0, sum: 0, wins: 0, sq: 0 });
+  B.n++; B.sum += t.ret; B.sq = (B.sq || 0) + t.ret * t.ret; if (t.ret > 0) B.wins++;
+  // judge a setup only on clear evidence: enough trades AND an average loss that is unlikely to be luck (t below −2).
+  // (The old rule – 20 trades averaging below −0.5% – flipped back and forth: 117 skips and 56 un-skips in 5 hours.)
+  const avg = B.sum / B.n, sd = Math.sqrt(Math.max(1e-9, B.sq / B.n - avg * avg)), tstat = avg / (sd / Math.sqrt(B.n));
+  if (!learn.blocked[k] && B.n >= 40 && avg < -0.5 && tstat < -2) { learn.blocked[k] = true; rec('lessons', [nowIso(), mid, 'SKIP this setup from now on', t.info.bucket, B.n, avg, (B.wins / B.n) * 100]); journal(`${mid}: learned to skip "${t.info.bucket}" (${B.n} trades averaged ${pct(avg)}) – from ${source}`); }
+  else if (learn.blocked[k] && B.n >= 80 && tstat > -1) { delete learn.blocked[k]; rec('lessons', [nowIso(), mid, 'use this setup again', t.info.bucket, B.n, avg, (B.wins / B.n) * 100]); journal(`${mid}: un-learned the skip for "${t.info.bucket}" (now ${pct(avg)} over ${B.n})`); }
 }
 function tradeRow(mid, account, t) {
   return [nowIso(), mid, account, t.sym, t.ret > 0 ? 'WIN' : 'LOSS', t.e, t.ep, t.x, t.xp, t.q, t.ret, t.pnl, t.reason, t.k, t.info.call || t.info.strategy || '', t.info.score, t.info.lean, t.info.trend,
@@ -234,9 +242,9 @@ function coneStep(C, sym, bars, i, P, liveOnly = false, applyLessons = true, mid
     H.k++;
     const c = bars.c[i], k = H.k;
     let why = null;
-    if (k <= CONE_DAYS && c < H.info.lo[k]) why = 'fell below cone';
-    else if (k <= CONE_DAYS && c > H.info.hi[k]) why = 'above cone (took profit)';
-    else if (P && P.call && P.call.call === 'sell') why = 'call turned Sell';
+    if (RULES.sellBelowCone && k <= CONE_DAYS && c < H.info.lo[k]) why = 'fell below cone';
+    else if (RULES.sellAboveCone && k <= CONE_DAYS && c > H.info.hi[k]) why = 'above cone (took profit)';
+    else if (RULES.sellOnSellCall && P && P.call && P.call.call === 'sell') why = 'call turned Sell';
     else if (P && trendOf(P) === 'down') why = 'trend turned down';
     else if (k >= HOLD_MAX) why = 'time limit';
     if (why) C.pending[sym] = { side: 'SELL', reason: why };
@@ -268,7 +276,13 @@ async function dailyCycle(m) {
   const syms = Object.keys(data); if (!syms.length) throw new Error('no stock data');
   const last = idx.bars.d[idx.bars.d.length - 1];
   // 1) the brain account – the app's learning engine (normal style: picks strategies per stock, learns rules, never repeats a mistake)
-  if (!S.brain) S.brain = E.newState({ tickers: syms, capital: CAPITAL, stopAtr: 3, riskPct: 0, slippage: 0.05, warmYears: 2 }, localDate(Date.now(), 0));
+  // accounts started with the old 1,000,000-for-every-currency money (too little in Korea/Japan) restart with the new amount
+  if (S.brain && S.capital !== capOf(m) && !(stats.live[m.id] && (stats.live[m.id].brainN || stats.live[m.id].coneN))) {
+    journal(`${m.name}: restarting the paper accounts with ${capOf(m).toLocaleString('en')} ${m.ccy} (≈ US$100,000) instead of ${(S.capital || CAPITAL).toLocaleString('en')}`);
+    S.brain = null; S.cone = null; S.idx0 = null;
+  }
+  S.capital = capOf(m);
+  if (!S.brain) S.brain = E.newState({ tickers: syms, capital: capOf(m), stopAtr: 3, riskPct: 0, slippage: 0.05, warmYears: 2 }, localDate(Date.now(), 0));
   S.brain.cfg.tickers = S.brain.cfg.tickers.filter((s) => data[s]);
   E.run(S.brain, data, idx, Date.now());
   const seen = new Set(S.loggedTrades);
@@ -301,7 +315,7 @@ async function dailyCycle(m) {
     scorePrediction('results', 'preds', m.id, x, b, i); return false;
   });
   // 4) the cone account, session by session since it last ran (missed days are caught up with past predictions)
-  if (!S.cone) { S.cone = newCone(syms.length); S.cone.lastDate = last; S.cone.start = last; }
+  if (!S.cone) { S.cone = newCone(syms.length, capOf(m)); S.cone.lastDate = last; S.cone.start = last; }
   const days = idx.bars.d.filter((d) => d > S.cone.lastDate && d <= last);
   for (const d of days) {
     await breathe();
@@ -316,9 +330,9 @@ async function dailyCycle(m) {
   if (!days.length) for (const s of syms) { const P = preds[s], b = data[s].bars; if (P && !S.cone.pos[s] && !S.cone.pending[s] && wantsBuy(P) && !learn.blocked[`${m.id}::${bucketOf(P)}`]) S.cone.pending[s] = { side: 'BUY', info: coneInfo(P, b.ac[b.ac.length - 1] / b.c[b.c.length - 1]) }; }
   // 5) daily account values
   const priceOf = (s) => data[s] && data[s].bars.c[data[s].bars.c.length - 1];
-  const bv = S.brain.equity.length ? S.brain.equity[S.brain.equity.length - 1][1] : CAPITAL, cv = coneValue(S.cone, priceOf), iv = idx.bars.c[idx.bars.c.length - 1];
+  const CAP = capOf(m), bv = S.brain.equity.length ? S.brain.equity[S.brain.equity.length - 1][1] : CAP, cv = coneValue(S.cone, priceOf), iv = idx.bars.c[idx.bars.c.length - 1];
   S.idx0 = S.idx0 || iv;
-  rec('equity', [last, m.id, bv, cv, iv, (bv / CAPITAL - 1) * 100, (cv / CAPITAL - 1) * 100, (iv / S.idx0 - 1) * 100]);
+  rec('equity', [last, m.id, bv, cv, iv, (bv / CAP - 1) * 100, (cv / CAP - 1) * 100, (iv / S.idx0 - 1) * 100]);
   // chart data for the web page: last 80 sessions + the newest prediction (cone, call, trend) per stock, in real prices
   S.charts = {};
   for (const s of syms) {
@@ -327,16 +341,26 @@ async function dailyCycle(m) {
       p: P ? { lo: P.proj.loPath.map((v) => r2(v / f)), hi: P.proj.hiPath.map((v) => r2(v / f)), mid: P.proj.path.map((v) => r2(v / f)), slope: P.proj.slopePct, call: P.call && P.call.call, score: P.call && P.call.score,
         parts: P.call ? P.call.parts.filter((x) => x[1]).map((x) => x[0]) : [], trend: P.trend && P.trend.now, tAge: P.trend && P.trend.age, tUp: P.trend && P.trend.pUp, lean: P.outlook.lean } : null };
   }
-  S.summary = { last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
+  S.summary = { capital: CAP, last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
   S.lastDaily = last;
   save(`${m.id}.json`, trimState(S)); saveShared();
   const orders = Object.entries(S.cone.pending).map(([s, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${s}`);
-  journal(`${m.name}: closed ${last}. Brain account ${pct((bv / CAPITAL - 1) * 100)}, cone account ${pct((cv / CAPITAL - 1) * 100)}, index ${pct((iv / S.idx0 - 1) * 100)} since start. ${orders.length ? 'Next open: ' + orders.join(', ') + '.' : 'No new cone orders.'}${missing.length ? ` (no data: ${missing.join(', ')})` : ''} [${Math.round((Date.now() - t0) / 1000)}s]`);
+  journal(`${m.name}: closed ${last}. Brain account ${pct((bv / CAP - 1) * 100)}, cone account ${pct((cv / CAP - 1) * 100)}, index ${pct((iv / S.idx0 - 1) * 100)} since start. ${orders.length ? 'Next open: ' + orders.join(', ') + '.' : 'No new cone orders.'}${missing.length ? ` (no data: ${missing.join(', ')})` : ''} [${Math.round((Date.now() - t0) / 1000)}s]`);
+}
+// training writes a SAMPLE of its lines (default 10%, MOLI_TRAIN_SAMPLE=1 for all) – the full picture is in
+// training_runs.txt and training_summary.txt, built from every trade and prediction. Live records are always complete.
+const TRAIN_SAMPLE = Math.min(1, Math.max(0, +(process.env.MOLI_TRAIN_SAMPLE || 0.1)));
+const sampled = (source) => source === 'live' || Math.random() < TRAIN_SAMPLE;
+let runAgg = null; // per training run: counts by exit reason, setup and prediction type
+function aggAdd(group, key, ret, ok) {
+  if (!runAgg) return; const g = runAgg[group] = runAgg[group] || {}, A = g[key] = g[key] || { n: 0, sum: 0, wins: 0 };
+  A.n++; A.sum += ret; if (ok) A.wins++;
 }
 function logCone(mid, t, source) {
-  rec(source === 'live' ? 'trades' : 'tTrades', tradeRow(mid, 'cone', t));
+  if (source !== 'live') { aggAdd('exit', t.reason, t.ret, t.ret > 0); aggAdd('setup', t.info.bucket, t.ret, t.ret > 0); }
+  if (sampled(source)) rec(source === 'live' ? 'trades' : 'tTrades', tradeRow(mid, 'cone', t));
   if (source === 'live') { const L = stats.live[mid] = stats.live[mid] || { brainN: 0, brainWins: 0, brainSum: 0, coneN: 0, coneWins: 0, coneSum: 0 }; L.coneN++; L.coneSum += t.ret; if (t.ret > 0) L.coneWins++; }
-  if (t.ret < -1) rec(source === 'live' ? 'mistakes' : 'tMistakes', [nowIso(), mid, 'cone', t.sym, t.x, t.ret, coneLesson(t), `bucket ${t.info.bucket}; entry ${t.e} at ${t.ep.toFixed(2)}, cone at entry ${t.info.lo[CONE_DAYS].toFixed(2)}–${t.info.hi[CONE_DAYS].toFixed(2)} for session 10`]);
+  if (t.ret < -1 && sampled(source)) rec(source === 'live' ? 'mistakes' : 'tMistakes', [nowIso(), mid, 'cone', t.sym, t.x, t.ret, coneLesson(t), `bucket ${t.info.bucket}; entry ${t.e} at ${t.ep.toFixed(2)}, cone at entry ${t.info.lo[CONE_DAYS].toFixed(2)}–${t.info.hi[CONE_DAYS].toFixed(2)} for session 10`]);
   learnFrom(mid, t, source === 'live' ? 'live trading' : 'training');
 }
 /** Score one prediction against what happened: cone, call, lean and trend. f converts adjusted to raw prices. */
@@ -349,7 +373,15 @@ function scorePrediction(file, statKey, mid, x, b, i) { // x.lo/x.hi/x.px are re
   const callRight = x.call === 'buy' ? r(20) > 0 : x.call === 'sell' ? r(20) <= 0 : null;
   const leanRight = x.lean === 'up' ? r(5) > 0 : x.lean === 'down' ? r(5) <= 0 : null;
   const trendRight = x.tc === 'up' ? r(20) > 0 : x.tc === 'down' ? r(20) <= 0 : null;
+  if (file === 'tPreds') {
+    aggAdd('prediction', `call_${x.call}|trend_${x.tr || '?'}|lean_${x.lean}`, r(20), r(20) > 0);
+    aggAdd('cone', 'price inside cone at session 10', in10 ? 1 : 0, in10);
+    if (Math.random() >= TRAIN_SAMPLE) { scoreStats(statKey, mid, x, in10, inside, r, callRight); return; }
+  }
   rec(file, [nowIso(), mid, x.sym, x.d, x.px, x.call, x.score, x.lean, x.tc, r(5), r(10), r(20), inside, in10 ? 1 : 0, above, below, callRight == null ? '' : callRight ? 1 : 0, leanRight == null ? '' : leanRight ? 1 : 0, trendRight == null ? '' : trendRight ? 1 : 0]);
+  scoreStats(statKey, mid, x, in10, inside, r, callRight);
+}
+function scoreStats(statKey, mid, x, in10, inside, r, callRight) {
   const S = stats[statKey][mid] = stats[statKey][mid] || { n: 0, in10: 0, inside: 0, buyN: 0, buyRight: 0, sellN: 0, sellRight: 0, up20: 0 };
   S.n++; S.in10 += in10 ? 1 : 0; S.inside += inside; S.up20 += r(20) > 0 ? 1 : 0;
   if (x.call === 'buy') { S.buyN++; S.buyRight += callRight ? 1 : 0; } else if (x.call === 'sell') { S.sellN++; S.sellRight += callRight ? 1 : 0; }
@@ -400,7 +432,7 @@ async function trainingJob() {
   if (!MARKETS.length) return false;
   const m = MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
   ctl.busy = `Training on ${m.name}'s past`;
-  curRun = (stats.training.runs || 0) + 1;
+  curRun = (stats.training.runs || 0) + 1; runAgg = {};
   let idx = await history(m.index); const data = {};
   for (const s of m.stocks) { try { const d = await history(s); if (d.bars.d.length > 800) data[s] = d; } catch (e) { /* skip */ } }
   const syms = Object.keys(data); if (syms.length < 3) return false;
@@ -414,28 +446,32 @@ async function trainingJob() {
   idx = cut(idx); for (const s of syms) data[s] = cut(data[s]);
   D = idx.bars.d; const ai = D.indexOf(a);
   // (1) the brain account on this window
-  const cfg = { tickers: syms, capital: CAPITAL, stopAtr: 3, riskPct: 0, slippage: 0.05, warmYears: 2 };
+  const cfg = { tickers: syms, capital: capOf(m), stopAtr: 3, riskPct: 0, slippage: 0.05, warmYears: 2 };
   const bst = E.evaluate(cfg, E.NORMAL_PRESET, data, idx, a, z, []);
   const ps = E.periodStats(bst, a, z), bt = [];
   for (const [s, T] of Object.entries(bst.tickers)) for (const t of T.live.trades) if (t.x) {
-    bt.push(t); rec('tTrades', tradeRow(m.id, 'brain', { sym: s, e: t.e, ep: t.ep, x: t.x, xp: t.xp, q: t.q, ret: t.ret, pnl: t.pnl, reason: t.r, k: t.bars, info: { strategy: E.STRATEGIES[t.s] ? E.STRATEGIES[t.s].label : t.s, lean: '', trend: '' }, how: 'next open' }));
-    if (t.ret < -1) rec('tMistakes', [nowIso(), m.id, 'brain', s, t.x, t.ret, E.diagnose(t).join('; '), `strategy ${t.s}, exit ${t.r}, held ${t.bars} sessions`]);
+    bt.push(t); aggAdd('brain exit', t.r, t.ret, t.ret > 0);
+    if (Math.random() < TRAIN_SAMPLE) rec('tTrades', tradeRow(m.id, 'brain', { sym: s, e: t.e, ep: t.ep, x: t.x, xp: t.xp, q: t.q, ret: t.ret, pnl: t.pnl, reason: t.r, k: t.bars, info: { strategy: E.STRATEGIES[t.s] ? E.STRATEGIES[t.s].label : t.s, lean: '', trend: '' }, how: 'next open' }));
+    if (t.ret < -1 && Math.random() < TRAIN_SAMPLE) rec('tMistakes', [nowIso(), m.id, 'brain', s, t.x, t.ret, E.diagnose(t).join('; '), `strategy ${t.s}, exit ${t.r}, held ${t.bars} sessions`]);
   }
   // (2) the cone account on the same window, session by session, with predictions made only from data up to each day
-  const C = newCone(syms.length); C.lastDate = a; const ct = [];
+  const C = newCone(syms.length, capOf(m)); C.lastDate = a; const ct = [];
   for (let j = ai + 1; j < D.indexOf(z); j++) {
     const d = D[j]; await breathe(); if (stopping || ctl.paused) break;
     for (const s of syms) {
       const b = data[s].bars, i = b.d.indexOf(d); if (i < 0) continue;
       let P = null; try { P = E.predictAt(b, idx.bars, d, { noTrend: true }); } catch (e) { P = null; }
       // every 10th session also score the prediction itself
-      if (P && j % 10 === 0 && i + 20 < b.d.length) { const f = b.ac[i] / b.c[i]; scorePrediction('tPreds', 'tpreds', m.id, { sym: s, d, px: P.price / f, lo: P.proj.loPath.map((v) => v / f), hi: P.proj.hiPath.map((v) => v / f), call: P.call && P.call.call, score: P.call && P.call.score, lean: P.outlook.lean, tc: null }, b, i); }
+      if (P && j % 10 === 0 && i + 20 < b.d.length) { const f = b.ac[i] / b.c[i]; scorePrediction('tPreds', 'tpreds', m.id, { sym: s, d, px: P.price / f, lo: P.proj.loPath.map((v) => v / f), hi: P.proj.hiPath.map((v) => v / f), call: P.call && P.call.call, score: P.call && P.call.score, lean: P.outlook.lean, tc: null, tr: P.trend && P.trend.now }, b, i); }
       for (const t of coneStep(C, s, b, i, P, false, false, m.id)) { ct.push(t); logCone(m.id, t, 'training'); }
     }
   }
   const zc = (s) => { const b = data[s].bars, i = b.d.indexOf(z); return i >= 0 ? b.c[i] : null; };
-  const coneRet = (coneValue(C, zc) / CAPITAL - 1) * 100, idxRet = (idx.bars.c[D.indexOf(z)] / idx.bars.c[ai] - 1) * 100;
+  const coneRet = (coneValue(C, zc) / capOf(m) - 1) * 100, idxRet = (idx.bars.c[D.indexOf(z)] / idx.bars.c[ai] - 1) * 100;
   const win = (arr) => (arr.length ? (arr.filter((t) => t.ret > 0).length / arr.length) * 100 : null);
+  // one compact summary of EVERY trade and prediction of this run (lines in the other training files are a sample)
+  for (const [group, keys] of Object.entries(runAgg || {})) for (const [key, A] of Object.entries(keys)) rec('tSummary', [curRun, m.id, group, key, A.n, A.sum / A.n, (A.wins / A.n) * 100]);
+  runAgg = null;
   rec('tRuns', [curRun, nowIso(), m.id, a, z, ps.ret, coneRet, idxRet, bt.length, win(bt), ct.length, win(ct), (bst.learning.mistakes || []).length, Math.round((Date.now() - t0) / 1000)]);
   const T = stats.training; T.runs++; T[m.id] = T[m.id] || { runs: 0, brainSum: 0, coneSum: 0, idxSum: 0, brainTrades: 0, coneTrades: 0, coneWins: 0 };
   const X = T[m.id]; X.runs++; X.brainSum += ps.ret; X.coneSum += coneRet; X.idxSum += idxRet; X.brainTrades += bt.length; X.coneTrades += ct.length; X.coneWins += ct.filter((t) => t.ret > 0).length;
@@ -455,7 +491,7 @@ function report() {
   for (const m of MARKETS) {
     const S = load(`${m.id}.json`, null), s = S && S.summary, l = stats.live[m.id] || {};
     if (!s) { L.push(`${m.id}\t(not started yet)`); continue; }
-    L.push([m.id, s.last, pct((s.brain / CAPITAL - 1) * 100), pct((s.cone / CAPITAL - 1) * 100), pct((s.idx / s.idx0 - 1) * 100), `${l.brainN || 0} (${f(l.brainWins, l.brainN)})`, `${l.coneN || 0} (${f(l.coneWins, l.coneN)})`, s.holding].join('\t'));
+    L.push([m.id, s.last, pct((s.brain / (s.capital || CAPITAL) - 1) * 100), pct((s.cone / (s.capital || CAPITAL) - 1) * 100), pct((s.idx / s.idx0 - 1) * 100), `${l.brainN || 0} (${f(l.brainWins, l.brainN)})`, `${l.coneN || 0} (${f(l.coneWins, l.coneN)})`, s.holding].join('\t'));
   }
   const predBlock = (title, key) => {
     L.push('', title, ['market', 'scored', 'cone held at day 10 (want ~90%)', 'avg days inside cone /10', 'Buy calls right', 'Sell calls right', 'price rose (base rate)'].join('\t'));
@@ -551,13 +587,10 @@ function startServer() {
       send(res, 404, { error: 'not found' });
     } catch (e) { oops('web', e); send(res, 500, { error: e.message }); }
   });
-  srv.on('error', (e) => oops('web server', e));
+  srv.on('error', (e) => { oops('web server', e); if (e.code === 'EADDRINUSE') journal(`Port ${port} is used by another program – set MOLI_PORT to another number to see the page.`); });
   srv.listen(port, '127.0.0.1', () => {
     journal(`Web page: http://localhost:${port} (opening it in your browser)`);
-    if (process.env.MOLI_NO_BROWSER) return;
-    const url = `http://localhost:${port}`, cp = require('child_process');
-    const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
-    cp.exec(cmd, () => { /* no browser available – the address is in the journal */ });
+    openBrowser(`http://localhost:${port}`);
   });
 }
 
@@ -582,9 +615,30 @@ async function pass() {
     } catch (e) { oops(m.id, e); }
   }
 }
+/**
+ * Only one Moli may use a data folder: two copies writing the same files corrupt each other's records (this happened –
+ * errors.txt showed "address already in use"). A second copy just opens the running one's page and exits (code 3).
+ */
+function takeLock() {
+  const lock = path.join(DATA, '.moli.lock');
+  try { const pid = +fs.readFileSync(lock, 'utf8'); if (pid && pid !== process.pid) { process.kill(pid, 0); return false; } } catch (e) { /* no lock, or that process is gone */ }
+  fs.writeFileSync(lock, String(process.pid));
+  const free = () => { try { if (+fs.readFileSync(lock, 'utf8') === process.pid) fs.unlinkSync(lock); } catch (e) { /* already gone */ } };
+  process.on('exit', free);
+  return true;
+}
+function openBrowser(url) {
+  if (process.env.MOLI_NO_BROWSER) return;
+  const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+  require('child_process').exec(cmd, () => { /* no browser available */ });
+}
 async function main() {
   const cmd = process.argv[2];
   if (cmd === 'report') { process.stdout.write(report()); return; }
+  if (!takeLock()) {
+    console.log(`Moli is already running on this data folder – opening its page instead (http://localhost:${process.env.MOLI_PORT || 8765}).`);
+    openBrowser(`http://localhost:${process.env.MOLI_PORT || 8765}`); setTimeout(() => process.exit(3), 1500); return;
+  }
   // one-time: compress memory saved by older versions, drop the old uncompressed price cache (re-downloaded compressed)
   let freed = 0;
   for (const f of fs.readdirSync(STATE).filter((x) => x.endsWith('.json'))) { const p = path.join(STATE, f), n = fs.statSync(p).size; const o = load(f, null); if (o) { save(f, o); freed += n - fs.statSync(p + '.gz').size; } }

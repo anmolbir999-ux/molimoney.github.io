@@ -127,8 +127,8 @@ async function load() {
     return `<div class="card mk ${sel === m.id ? 'sel' : ''}" data-id="${m.id}">
       <div class="row"><b>${esc(m.name)}</b><span class="pill ${st && st.open ? 'open' : ''}">${st ? (st.open ? 'OPEN – trading live' : 'closed') : '…'}</span></div>
       ${st && !st.open ? `<div class="m">${opensText(st)}</div>` : ''}
-      ${s ? `<div class="row"><span class="m">Cone account</span><b class="${cls(s.cone / 1e6 - 1)}">${pct((s.cone / 1e6 - 1) * 100)}</b></div>
-      <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / 1e6 - 1)}">${pct((s.brain / 1e6 - 1) * 100)}</b></div>
+      ${s ? `<div class="row"><span class="m">Cone account</span><b class="${cls(s.cone / (s.capital || 1e6) - 1)}">${pct((s.cone / (s.capital || 1e6) - 1) * 100)}</b></div>
+      <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / (s.capital || 1e6) - 1)}">${pct((s.brain / (s.capital || 1e6) - 1) * 100)}</b></div>
       <div class="row"><span class="m">Index</span><b class="${cls(s.idx / s.idx0 - 1)}">${pct((s.idx / s.idx0 - 1) * 100)}</b></div>
       <div class="m">Last close ${esc(s.last)} · holding ${m.holding.length}${m.pending.length ? ` · next: ${esc(m.pending.slice(0, 4).join(', '))}${m.pending.length > 4 ? '…' : ''}` : ''}</div>`
       : '<p class="m">Starts after this market\'s next close.</p>'}</div>`;
