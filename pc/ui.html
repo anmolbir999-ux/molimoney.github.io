@@ -96,7 +96,7 @@ async function showTab() {
   const [file, title] = TEXT[tab]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
   try {
     if (tab === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
-    else if (tab === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt.</p>`; }
+    else if (tab === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt. Files in archive/ are older records compressed to save space (.txt.gz – open with 7-Zip or any unzip tool).</p>`; }
     else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += tab === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
   } catch (e) { h += '<p class="m">Not available yet.</p>'; }
   if (my === tabSeq) $('other').innerHTML = h + '</div>'; // ignore answers for a tab that is no longer shown
