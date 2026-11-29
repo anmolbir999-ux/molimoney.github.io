@@ -1391,7 +1391,7 @@
     const b = { o: raw.o.map((x, i) => x * f[i]), h: raw.h.map((x, i) => x * f[i]), l: raw.l.map((x, i) => x * f[i]), c: raw.ac.slice(), v: raw.v, d: raw.d };
     const n = b.c.length; if (n < 260) return null;
     const { F, s20, s50 } = signalMatrix(b);
-    let trend = null; try { trend = trendForecast(b, opts.nifty); } catch (e) { trend = null; }
+    let trend = null; if (!opts.noTrend) { try { trend = trendForecast(b, opts.nifty); } catch (e) { trend = null; } }
     const base5 = fwdStats(b.c, null, 5), base20 = fwdStats(b.c, null, 20);
     const last = n - 1, active = [], recent = [];
     for (const k in SIGNALS) {
@@ -1435,9 +1435,9 @@
     return o;
   }
   /** Predictions exactly as they would have looked at the close of `date`. */
-  function predictAt(raw, nifty, date) {
+  function predictAt(raw, nifty, date, opts = {}) {
     const b = barsUpTo(raw, date); if (b.d.length < 260) return null;
-    return predict(b, { nifty: nifty ? barsUpTo(nifty, date) : null });
+    return predict(b, { ...opts, nifty: nifty ? barsUpTo(nifty, date) : null });
   }
   /** Adjusted closes after `from`, up to `upTo`, at most `max` of them – what really happened next. */
   function closesAfter(raw, from, upTo, max = 10) {

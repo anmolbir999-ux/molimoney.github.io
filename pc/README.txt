@@ -1,0 +1,63 @@
+MOLI PC TRAINER – runs 24/7 on your computer
+=============================================
+
+WHAT IT DOES
+- Watches 14 stock markets: India (NSE), USA (New York – NYSE/Nasdaq), Japan (Tokyo), UK, Germany, France,
+  Switzerland, Hong Kong, China (Shanghai), South Korea, Australia, Singapore, Canada, Brazil.
+  (Edit pc/markets.js to add or remove markets and stocks.)
+- While a market is OPEN: every 10 minutes it gets live prices, fills waiting orders at the live price, and records
+  where each price sits inside the prediction cone (inside / ABOVE / BELOW).
+- After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
+    1. BRAIN account – the app's learning engine: picks a strategy per stock, learns "don't buy when…" rules,
+       never repeats a noted mistake.
+    2. CONE account – trades the graph prediction cone + the Buy/Sell call:
+         BUY  at the next open when the call is Buy (4–5 of 5 checks) and the 2-week cone points up,
+              unless that kind of setup has been learned to lose.
+         SELL when the price closes below the cone's lower edge (prediction failed), above its upper edge
+              (take the profit), when the call turns Sell, or after 20 sessions.
+  It also makes a prediction for every stock (cone, call, lean, trend) and scores each one 20 sessions later.
+- ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
+  both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
+
+START
+- Windows: install Node.js 18+ from https://nodejs.org, then double-click pc\start-windows.bat
+- Mac/Linux: bash pc/start-mac-linux.sh
+- Leave the window open. Set the PC to never sleep (Windows: Settings → System → Power → Sleep: Never).
+  If it is closed or the PC restarts, just start it again – it continues where it stopped and catches up.
+- To start automatically with Windows: press Win+R, type shell:startup, and put a shortcut to start-windows.bat there.
+
+WHERE THE RECORDS GO – the folder  moli-data  (next to the pc folder). Every file is plain .txt (tab-separated,
+opens in Notepad or Excel):
+  report.txt                 summary, rewritten every hour – read this first
+  journal.txt                everything that happened, in words
+  trades.txt                 every closed paper trade (live): account, stock, entry/exit date and price, return %, profit/loss,
+                             why it sold, the call, the cone at entry
+  mistakes.txt               every losing trade (> 1% loss) with what went wrong, plus mistakes the brain noted
+  predictions.txt            every prediction made at a close: cone (low / end / high after 10 sessions), call, lean, trend
+  prediction_results.txt     each prediction scored 20 sessions later: did the price stay in the cone, was the call right
+  cone_live.txt              live prices vs the cone while markets are open
+  equity.txt                 each account's value vs the index after every close
+  lessons.txt                setups the cone account learned to skip (or started using again)
+  training_runs.txt          one line per training run: brain / cone / index return
+  training_trades.txt        every trade made in training
+  training_mistakes.txt      every losing training trade with what went wrong
+  training_predictions.txt   predictions scored in training
+  errors.txt                 problems (missing data, network) – usually harmless
+  (state/ and cache/ are the program's memory – don't edit them; you don't need to send them)
+
+SEND TO CLAUDE: zip the moli-data folder without state/ and cache/ (or just send the .txt files). Start with report.txt.
+
+COMMANDS
+  node pc/moli-pc.js           run forever
+  node pc/moli-pc.js report    print the summary now
+  node pc/moli-pc.js once      one pass + one training run, then exit
+  Settings (optional environment variables): MOLI_DATA = data folder, MOLI_MARKETS = e.g. india,usa,japan,
+  MOLI_LOOP_MIN = minutes between market checks (default 10)
+
+NOTES – please read
+- Paper trading only. No real money, no broker. Prices come from Yahoo Finance's free, unofficial service
+  (about 1–15 minutes delayed for some exchanges; it may change or limit requests).
+- The cone account uses a generic 0.10% cost per side + 0.05% slippage everywhere; the brain account uses India's
+  cost model as an approximation. Taxes are not included here.
+- Results are not advice. In the app's honest tests, most prediction signals were close to a coin flip – this program
+  exists to collect enough evidence, across many markets, to find out which ones (if any) really work.
