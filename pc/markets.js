@@ -1,18 +1,20 @@
-/* Markets the PC trainer covers. index = Yahoo symbol of the main index; stocks = large, liquid companies.
- * Symbols that Yahoo stops serving are skipped automatically (see the log). Add or remove freely. */
+/* Markets the PC trainer can trade: the main index (Yahoo symbol) and ~25 of each country's largest companies.
+ * Which countries are traded is chosen in the web page (http://localhost:8765) and saved in moli-data/settings.json.
+ * Symbols Yahoo stops serving are skipped automatically (see errors.txt). Add or remove freely. */
+const S = (suffix, list) => list.split(' ').map((x) => x + suffix);
 module.exports = [
-  { id: 'india', name: 'India (NSE)', index: '^NSEI', ccy: 'INR', stocks: ['RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'ICICIBANK.NS', 'INFY.NS', 'ITC.NS', 'LT.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'KOTAKBANK.NS', 'AXISBANK.NS', 'HINDUNILVR.NS'] },
-  { id: 'usa', name: 'USA (NYSE/Nasdaq)', index: '^GSPC', ccy: 'USD', stocks: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'JPM', 'XOM', 'JNJ', 'WMT', 'PG', 'KO'] },
-  { id: 'uk', name: 'UK (LSE)', index: '^FTSE', ccy: 'GBP', stocks: ['SHEL.L', 'AZN.L', 'HSBA.L', 'ULVR.L', 'BP.L', 'GSK.L', 'RIO.L', 'BATS.L', 'LSEG.L', 'DGE.L'] },
-  { id: 'germany', name: 'Germany (Xetra)', index: '^GDAXI', ccy: 'EUR', stocks: ['SAP.DE', 'SIE.DE', 'ALV.DE', 'DTE.DE', 'MBG.DE', 'BMW.DE', 'BAS.DE', 'MUV2.DE', 'IFX.DE', 'ADS.DE'] },
-  { id: 'france', name: 'France (Euronext Paris)', index: '^FCHI', ccy: 'EUR', stocks: ['MC.PA', 'OR.PA', 'TTE.PA', 'SAN.PA', 'AIR.PA', 'BNP.PA', 'SU.PA', 'AI.PA', 'RMS.PA', 'EL.PA'] },
-  { id: 'switzerland', name: 'Switzerland (SIX)', index: '^SSMI', ccy: 'CHF', stocks: ['NESN.SW', 'NOVN.SW', 'HOLN.SW', 'UBSG.SW', 'ZURN.SW', 'ABBN.SW', 'CFR.SW', 'SIKA.SW', 'LONN.SW', 'GIVN.SW'] },
-  { id: 'japan', name: 'Japan (Tokyo)', index: '^N225', ccy: 'JPY', stocks: ['7203.T', '6758.T', '9984.T', '8306.T', '6861.T', '9432.T', '8035.T', '4063.T', '6098.T', '7974.T'] },
-  { id: 'hongkong', name: 'Hong Kong (HKEX)', index: '^HSI', ccy: 'HKD', stocks: ['0700.HK', '9988.HK', '0005.HK', '1299.HK', '0941.HK', '3690.HK', '0388.HK', '2318.HK', '0883.HK', '1810.HK'] },
-  { id: 'china', name: 'China (Shanghai)', index: '000001.SS', ccy: 'CNY', stocks: ['600519.SS', '601398.SS', '600036.SS', '601318.SS', '600900.SS', '601988.SS', '600276.SS', '601166.SS', '600030.SS', '601857.SS'] },
-  { id: 'korea', name: 'South Korea (KRX)', index: '^KS11', ccy: 'KRW', stocks: ['005930.KS', '000660.KS', '035420.KS', '005380.KS', '051910.KS', '006400.KS', '035720.KS', '068270.KS', '105560.KS', '055550.KS'] },
-  { id: 'australia', name: 'Australia (ASX)', index: '^AXJO', ccy: 'AUD', stocks: ['BHP.AX', 'CBA.AX', 'CSL.AX', 'NAB.AX', 'WBC.AX', 'ANZ.AX', 'WES.AX', 'MQG.AX', 'WOW.AX', 'TLS.AX'] },
-  { id: 'singapore', name: 'Singapore (SGX)', index: '^STI', ccy: 'SGD', stocks: ['D05.SI', 'O39.SI', 'U11.SI', 'Z74.SI', 'C38U.SI', 'A17U.SI', 'F34.SI', 'C6L.SI', 'G13.SI', 'Y92.SI'] },
-  { id: 'canada', name: 'Canada (TSX)', index: '^GSPTSE', ccy: 'CAD', stocks: ['RY.TO', 'TD.TO', 'SHOP.TO', 'ENB.TO', 'CNR.TO', 'BMO.TO', 'BNS.TO', 'CP.TO', 'TRI.TO', 'SU.TO'] },
-  { id: 'brazil', name: 'Brazil (B3)', index: '^BVSP', ccy: 'BRL', stocks: ['PETR4.SA', 'VALE3.SA', 'ITUB4.SA', 'BBDC4.SA', 'ABEV3.SA', 'BBAS3.SA', 'WEGE3.SA', 'B3SA3.SA', 'RENT3.SA', 'SUZB3.SA'] },
+  { id: 'india', name: 'India (NSE)', index: '^NSEI', ccy: 'INR', stocks: S('.NS', 'RELIANCE TCS HDFCBANK ICICIBANK INFY ITC LT SBIN BHARTIARTL KOTAKBANK AXISBANK HINDUNILVR BAJFINANCE MARUTI SUNPHARMA M&M HCLTECH NTPC TITAN ULTRACEMCO ASIANPAINT POWERGRID ONGC TATASTEEL WIPRO') },
+  { id: 'usa', name: 'USA (New York – NYSE/Nasdaq)', index: '^GSPC', ccy: 'USD', stocks: S('', 'AAPL MSFT NVDA AMZN GOOGL META BRK-B AVGO TSLA JPM LLY V UNH XOM MA JNJ WMT PG HD COST ORCL ABBV BAC KO NFLX') },
+  { id: 'japan', name: 'Japan (Tokyo)', index: '^N225', ccy: 'JPY', stocks: S('.T', '7203 6758 9984 8306 6861 9432 8035 4063 6098 7974 9983 8058 8001 6501 4502 6902 7267 8316 9433 4568 6367 8766 7741 6981 4519') },
+  { id: 'uk', name: 'UK (London)', index: '^FTSE', ccy: 'GBP', stocks: S('.L', 'SHEL AZN HSBA ULVR BP GSK RIO BATS LSEG DGE REL NG BARC LLOY RKT CPG GLEN AAL TSCO VOD PRU BA IMB LGEN SSE') },
+  { id: 'germany', name: 'Germany (Xetra)', index: '^GDAXI', ccy: 'EUR', stocks: S('.DE', 'SAP SIE ALV DTE MBG BMW BAS MUV2 IFX ADS AIR DBK DB1 RWE EOAN VOW3 BAYN HEN3 DHL MRK SHL BEI CON HNR1 FRE') },
+  { id: 'france', name: 'France (Paris)', index: '^FCHI', ccy: 'EUR', stocks: S('.PA', 'MC OR TTE SAN AIR BNP SU AI RMS EL CS DG SAF KER ACA GLE ORA ENGI CAP RI VIE BN STLAP SGO LR') },
+  { id: 'switzerland', name: 'Switzerland (Zurich)', index: '^SSMI', ccy: 'CHF', stocks: S('.SW', 'NESN NOVN RO UBSG ZURN ABBN CFR SIKA LONN GIVN SREN ALC SLHN PGHN SCMN GEBN SOON LOGN KNIN SGSN UHR BAER HOLN STMN TEMN') },
+  { id: 'hongkong', name: 'Hong Kong', index: '^HSI', ccy: 'HKD', stocks: S('.HK', '0700 9988 0005 1299 0941 3690 0388 2318 0883 1810 0939 1398 3988 0016 0001 0002 0003 0066 0027 1928 2020 0857 0386 0688 9618') },
+  { id: 'china', name: 'China (Shanghai)', index: '000001.SS', ccy: 'CNY', stocks: S('.SS', '600519 601398 600036 601318 600900 601988 600276 601166 600030 601857 600028 601288 601628 600887 601012 600309 603288 600104 601088 600048 601888 600031 600585 601328 601668') },
+  { id: 'korea', name: 'South Korea (Seoul)', index: '^KS11', ccy: 'KRW', stocks: S('.KS', '005930 000660 035420 005380 051910 006400 035720 068270 105560 055550 000270 012330 028260 207940 066570 003550 096770 017670 034730 015760 032830 086790 009150 010130 018260') },
+  { id: 'australia', name: 'Australia (Sydney)', index: '^AXJO', ccy: 'AUD', stocks: S('.AX', 'BHP CBA CSL NAB WBC ANZ WES MQG WOW TLS FMG RIO GMG TCL WDS ALL REA COL STO QBE SUN JHX XRO RMD SHL') },
+  { id: 'singapore', name: 'Singapore', index: '^STI', ccy: 'SGD', stocks: S('.SI', 'D05 O39 U11 Z74 C38U A17U F34 C6L G13 Y92 BN4 S68 S63 C09 U96 H78 V03 M44U N2IU ME8U J36 S58 BS6 U14 AJBU') },
+  { id: 'canada', name: 'Canada (Toronto)', index: '^GSPTSE', ccy: 'CAD', stocks: S('.TO', 'RY TD SHOP ENB CNR BMO BNS CP TRI SU CNQ BCE ATD MFC CM TRP NTR WCN BN FTS CSU SLF IMO CVE POW') },
+  { id: 'brazil', name: 'Brazil (São Paulo)', index: '^BVSP', ccy: 'BRL', stocks: S('.SA', 'PETR4 VALE3 ITUB4 BBDC4 ABEV3 BBAS3 WEGE3 B3SA3 RENT3 SUZB3 PETR3 BBSE3 RADL3 RDOR3 EQTL3 PRIO3 CMIG4 ITSA4 BPAC11 GGBR4 LREN3 VIVT3 SBSP3 CSAN3 HAPV3') },
 ];

@@ -2,19 +2,22 @@ MOLI PC TRAINER – runs 24/7 on your computer
 =============================================
 
 WHAT IT DOES
-- Watches 14 stock markets: India (NSE), USA (New York – NYSE/Nasdaq), Japan (Tokyo), UK, Germany, France,
-  Switzerland, Hong Kong, China (Shanghai), South Korea, Australia, Singapore, Canada, Brazil.
-  (Edit pc/markets.js to add or remove markets and stocks.)
+- Paper trades the TOP 25 stocks of any of 14 countries you choose: India (NSE), USA (New York – NYSE/Nasdaq),
+  Japan (Tokyo), UK, Germany, France, Switzerland, Hong Kong, China (Shanghai), South Korea, Australia, Singapore,
+  Canada, Brazil. Pick the countries on the web page (below). Stock lists are in pc/markets.js.
+- WEB PAGE: while it runs, open http://localhost:8765 in your browser – tick the countries to trade, see each
+  market (open/closed, accounts vs the index), every stock's Buy/Sell call, trend and 2-week prediction cone,
+  a candlestick chart with the cone, what it will buy or sell at the next open, the latest trades and what it learned.
 - While a market is OPEN: every 10 minutes it gets live prices, fills waiting orders at the live price, and records
   where each price sits inside the prediction cone (inside / ABOVE / BELOW).
 - After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
     1. BRAIN account – the app's learning engine: picks a strategy per stock, learns "don't buy when…" rules,
        never repeats a noted mistake.
     2. CONE account – trades the graph prediction cone + the Buy/Sell call:
-         BUY  at the next open when the call is Buy (4–5 of 5 checks) and the 2-week cone points up,
-              unless that kind of setup has been learned to lose.
+         BUY  at the next open when the call is Buy (4–5 of 5 checks), the 2-week cone points up and the stock is
+              NOT in a downtrend – unless that kind of setup has been learned to lose.
          SELL when the price closes below the cone's lower edge (prediction failed), above its upper edge
-              (take the profit), when the call turns Sell, or after 20 sessions.
+              (take the profit), when the call turns Sell, when the trend turns down, or after 20 sessions.
   It also makes a prediction for every stock (cone, call, lean, trend) and scores each one 20 sessions later.
 - ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
@@ -51,8 +54,8 @@ COMMANDS
   node pc/moli-pc.js           run forever
   node pc/moli-pc.js report    print the summary now
   node pc/moli-pc.js once      one pass + one training run, then exit
-  Settings (optional environment variables): MOLI_DATA = data folder, MOLI_MARKETS = e.g. india,usa,japan,
-  MOLI_LOOP_MIN = minutes between market checks (default 10)
+  Settings (optional environment variables): MOLI_DATA = data folder, MOLI_MARKETS = e.g. india,usa,japan
+  (overrides the web page), MOLI_LOOP_MIN = minutes between market checks (default 10), MOLI_PORT = web page port (8765)
 
 NOTES – please read
 - Paper trading only. No real money, no broker. Prices come from Yahoo Finance's free, unofficial service

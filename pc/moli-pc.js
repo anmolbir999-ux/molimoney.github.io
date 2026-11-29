@@ -14,7 +14,16 @@
 const fs = require('fs'), path = require('path');
 const E = require('../app/web/engine.js');
 const ALL_MARKETS = require('./markets.js');
-const MARKETS = process.env.MOLI_MARKETS ? ALL_MARKETS.filter((m) => process.env.MOLI_MARKETS.split(',').includes(m.id)) : ALL_MARKETS;
+// which countries to trade: chosen in the web page (moli-data/settings.json), or MOLI_MARKETS=india,usa,… ; default all
+const settingsFile = () => path.join(process.env.MOLI_DATA || path.join(__dirname, '..', 'moli-data'), 'settings.json');
+function chosenIds() {
+  if (process.env.MOLI_MARKETS) return process.env.MOLI_MARKETS.split(',');
+  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); if (Array.isArray(j.markets) && j.markets.length) return j.markets; } catch (e) { /* default */ }
+  return ALL_MARKETS.map((m) => m.id);
+}
+const MARKETS = []; // refreshed before every pass from the settings
+const refreshMarkets = () => { const ids = chosenIds(); MARKETS.length = 0; MARKETS.push(...ALL_MARKETS.filter((m) => ids.includes(m.id))); };
+refreshMarkets();
 
 const DATA = process.env.MOLI_DATA || path.join(__dirname, '..', 'moli-data');
 const STATE = path.join(DATA, 'state'), CACHE = path.join(DATA, 'cache');
@@ -113,7 +122,10 @@ async function marketStatus(m) {
 // Buy at the next open when the indicator call is Buy (≥4 of 5 checks) AND the 2-week trend cone points up, unless
 // that kind of setup has been learned to lose. Sell when the price closes below the cone's lower edge (prediction
 // failed), above its upper edge (take the profit), when the call turns Sell, or after 20 sessions.
-const bucketOf = (P) => `score${P.call ? P.call.score : '?'}|cone_${P.proj.slopePct > 0 ? 'up' : 'down'}|lean_${P.outlook.lean}`;
+const trendOf = (P) => (P.trend && P.trend.now) || '?';
+const bucketOf = (P) => `score${P.call ? P.call.score : '?'}|cone_${P.proj.slopePct > 0 ? 'up' : 'down'}|trend_${trendOf(P)}|lean_${P.outlook.lean}`;
+/** The cone account's buy rule: Buy call + cone pointing up + the stock not in a downtrend. */
+const wantsBuy = (P) => !!(P && P.call && P.call.call === 'buy' && P.proj.slopePct > 0 && trendOf(P) !== 'down');
 function newCone(n) { return { cash: CAPITAL, slice: CAPITAL / n, pos: {}, pending: {}, lastDate: null, equity: [], start: null }; }
 /** The cone in REAL traded prices: predictions use dividend-adjusted prices, so divide by f = adjusted/real on that day. */
 function coneInfo(P, f = 1) {
@@ -141,7 +153,8 @@ function coneLesson(t) {
   if (t.reason === 'call turned Sell') w.push('the indicator call flipped to Sell soon after the Buy');
   if (t.reason === 'time limit') w.push('the move never came within 20 sessions');
   if (t.info.lean === 'down') w.push("Moli's read leaned down at entry");
-  if (t.info.trend === 'down') w.push('the stock was in a downtrend at entry');
+  if (t.reason === 'trend turned down') w.push('the trend turned down soon after the buy');
+  if (t.info.trend === 'side') w.push('the stock was moving sideways (no clear trend) at entry');
   if (t.info.slope < 0.05) w.push('the cone was only slightly upward');
   if (!w.length) w.push('normal losing trade');
   return w.join('; ');
@@ -178,9 +191,10 @@ function coneStep(C, sym, bars, i, P, liveOnly = false, applyLessons = true, mid
     if (k <= CONE_DAYS && c < H.info.lo[k]) why = 'fell below cone';
     else if (k <= CONE_DAYS && c > H.info.hi[k]) why = 'above cone (took profit)';
     else if (P && P.call && P.call.call === 'sell') why = 'call turned Sell';
+    else if (P && trendOf(P) === 'down') why = 'trend turned down';
     else if (k >= HOLD_MAX) why = 'time limit';
     if (why) C.pending[sym] = { side: 'SELL', reason: why };
-  } else if (P && P.call && P.call.call === 'buy' && P.proj.slopePct > 0 && !C.pending[sym]) {
+  } else if (wantsBuy(P) && !C.pending[sym]) {
     if (!(applyLessons && learn.blocked[`${mid}::${bucketOf(P)}`])) C.pending[sym] = { side: 'BUY', info: coneInfo(P, bars.ac[i] / bars.c[i]) };
   }
   return out;
@@ -240,12 +254,20 @@ async function dailyCycle(m) {
     }
     S.cone.lastDate = d;
   }
-  if (!days.length) for (const s of syms) { const P = preds[s], b = data[s].bars; if (P && !S.cone.pos[s] && !S.cone.pending[s] && P.call && P.call.call === 'buy' && P.proj.slopePct > 0 && !learn.blocked[`${m.id}::${bucketOf(P)}`]) S.cone.pending[s] = { side: 'BUY', info: coneInfo(P, b.ac[b.ac.length - 1] / b.c[b.c.length - 1]) }; }
+  if (!days.length) for (const s of syms) { const P = preds[s], b = data[s].bars; if (P && !S.cone.pos[s] && !S.cone.pending[s] && wantsBuy(P) && !learn.blocked[`${m.id}::${bucketOf(P)}`]) S.cone.pending[s] = { side: 'BUY', info: coneInfo(P, b.ac[b.ac.length - 1] / b.c[b.c.length - 1]) }; }
   // 5) daily account values
   const priceOf = (s) => data[s] && data[s].bars.c[data[s].bars.c.length - 1];
   const bv = S.brain.equity.length ? S.brain.equity[S.brain.equity.length - 1][1] : CAPITAL, cv = coneValue(S.cone, priceOf), iv = idx.bars.c[idx.bars.c.length - 1];
   S.idx0 = S.idx0 || iv;
   rec('equity', [last, m.id, bv, cv, iv, (bv / CAPITAL - 1) * 100, (cv / CAPITAL - 1) * 100, (iv / S.idx0 - 1) * 100]);
+  // chart data for the web page: last 80 sessions + the newest prediction (cone, call, trend) per stock, in real prices
+  S.charts = {};
+  for (const s of syms) {
+    const b = data[s].bars, P = preds[s], n = b.d.length, k = Math.max(0, n - 80), f = b.ac[n - 1] / b.c[n - 1], r2 = (v) => Math.round(v * 100) / 100;
+    S.charts[s] = { d: b.d.slice(k), o: b.o.slice(k).map(r2), h: b.h.slice(k).map(r2), l: b.l.slice(k).map(r2), c: b.c.slice(k).map(r2),
+      p: P ? { lo: P.proj.loPath.map((v) => r2(v / f)), hi: P.proj.hiPath.map((v) => r2(v / f)), mid: P.proj.path.map((v) => r2(v / f)), slope: P.proj.slopePct, call: P.call && P.call.call, score: P.call && P.call.score,
+        parts: P.call ? P.call.parts.filter((x) => x[1]).map((x) => x[0]) : [], trend: P.trend && P.trend.now, tAge: P.trend && P.trend.age, tUp: P.trend && P.trend.pUp, lean: P.outlook.lean } : null };
+  }
   S.summary = { last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
   S.lastDaily = last;
   save(`${m.id}.json`, S); saveShared();
@@ -311,13 +333,14 @@ async function intraday(m, st) {
 // ------------------------------------------------------------------ training on the past (runs whenever there is spare time)
 let trainTurn = 0;
 async function trainingJob() {
+  if (!MARKETS.length) return false;
   const m = MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
   let idx = await history(m.index); const data = {};
   for (const s of m.stocks) { try { const d = await history(s); if (d.bars.d.length > 800) data[s] = d; } catch (e) { /* skip */ } }
-  const syms = Object.keys(data); if (syms.length < 3) return;
+  const syms = Object.keys(data); if (syms.length < 3) return false;
   // a random 2-year window with at least 2 years of history before it
   let D = idx.bars.d; const i0 = Math.max(520, ...syms.map((s) => D.indexOf(data[s].bars.d[300]))), i1 = D.length - 540;
-  if (i1 <= i0) return;
+  if (i1 <= i0) return false;
   const a = D[i0 + Math.floor(Math.random() * (i1 - i0))], z = D[Math.min(D.length - 25, D.indexOf(a) + 500)];
   // keep ~5 years before the window (enough for every indicator) and nothing far after it – faster, same results
   const from = D[Math.max(0, D.indexOf(a) - 1300)], upto = D[Math.min(D.length - 1, D.indexOf(z) + 25)];
@@ -352,6 +375,7 @@ async function trainingJob() {
   const X = T[m.id]; X.runs++; X.brainSum += ps.ret; X.coneSum += coneRet; X.idxSum += idxRet; X.brainTrades += bt.length; X.coneTrades += ct.length; X.coneWins += ct.filter((t) => t.ret > 0).length;
   saveShared();
   journal(`Training ${m.name} ${a} → ${z}: brain ${pct(ps.ret)}, cone ${pct(coneRet)}, index ${pct(idxRet)} · ${bt.length + ct.length} trades · ${Math.round((Date.now() - t0) / 1000)}s`);
+  return true;
 }
 
 // ------------------------------------------------------------------ report (report.txt)
@@ -383,14 +407,63 @@ function report() {
   return txt;
 }
 
+// ------------------------------------------------------------------ web page (http://localhost:8765)
+const statusCache = {}; // market id → { open, last, checked }
+const uiCache = {};     // market id → slim copy of the market state for the page
+function slim(m) {
+  const f = path.join(STATE, `${m.id}.json`); let mt = 0; try { mt = fs.statSync(f).mtimeMs; } catch (e) { return null; }
+  if (uiCache[m.id] && uiCache[m.id].mt === mt) return uiCache[m.id];
+  const S = marketState(m);
+  return (uiCache[m.id] = { mt, summary: S.summary || null, charts: S.charts || {}, pending: S.cone ? S.cone.pending : {}, pos: S.cone ? S.cone.pos : {}, cash: S.cone ? S.cone.cash : null, live: S.live ? S.live.lastLog : {} });
+}
+function tail(file, n, filter) {
+  try { const lines = fs.readFileSync(path.join(DATA, file), 'utf8').trim().split('\n'); const head = lines[0].split('\t'); return lines.slice(1).filter((l) => !filter || filter(l)).slice(-n).map((l) => Object.fromEntries(l.split('\t').map((v, i) => [head[i], v]))); } catch (e) { return []; }
+}
+function startServer() {
+  const http = require('http'), port = +(process.env.MOLI_PORT || 8765);
+  const send = (res, code, body, type = 'application/json') => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+  const srv = http.createServer((req, res) => {
+    try {
+      const u = new URL(req.url, 'http://x');
+      if (u.pathname === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8'), 'text/html');
+      if (u.pathname === '/api/overview') {
+        const chosen = new Set(MARKETS.map((m) => m.id));
+        return send(res, 200, { started: stats.started, now: new Date().toISOString(), trainingRuns: stats.training.runs, skipped: Object.keys(learn.blocked).length,
+          markets: ALL_MARKETS.map((m) => { const x = chosen.has(m.id) ? slim(m) : null; return { id: m.id, name: m.name, ccy: m.ccy, chosen: chosen.has(m.id), stocks: m.stocks.length, status: statusCache[m.id] || null, summary: x && x.summary, pending: x ? Object.entries(x.pending).map(([k, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${k}`) : [], holding: x ? Object.keys(x.pos) : [] }; }) });
+      }
+      if (u.pathname === '/api/market') {
+        const m = ALL_MARKETS.find((x) => x.id === u.searchParams.get('id')); if (!m) return send(res, 404, { error: 'unknown market' });
+        const x = slim(m) || { charts: {}, pending: {}, pos: {}, live: {} };
+        return send(res, 200, { id: m.id, name: m.name, ccy: m.ccy, summary: x.summary, charts: x.charts, pending: x.pending, pos: x.pos, live: x.live, cash: x.cash,
+          trades: tail('trades.txt', 40, (l) => l.split('\t')[1] === m.id), lessons: tail('lessons.txt', 20, (l) => l.split('\t')[1] === m.id), stats: { live: stats.preds[m.id] || null, training: stats.tpreds[m.id] || null, runs: stats.training[m.id] || null } });
+      }
+      if (u.pathname === '/api/report') return send(res, 200, report(), 'text/plain');
+      if (u.pathname === '/api/settings' && req.method === 'POST') {
+        let body = ''; req.on('data', (c) => { body += c; if (body.length > 1e5) req.destroy(); });
+        req.on('end', () => { try { const j = JSON.parse(body), ids = (j.markets || []).filter((id) => ALL_MARKETS.some((m) => m.id === id));
+          if (!ids.length) return send(res, 400, { error: 'pick at least one country' });
+          fs.writeFileSync(settingsFile(), JSON.stringify({ markets: ids }, null, 1)); refreshMarkets(); journal(`Countries chosen in the web page: ${ids.join(', ')}`); send(res, 200, { ok: true, markets: ids });
+        } catch (e) { send(res, 400, { error: e.message }); } });
+        return;
+      }
+      send(res, 404, { error: 'not found' });
+    } catch (e) { oops('web', e); send(res, 500, { error: e.message }); }
+  });
+  srv.on('error', (e) => oops('web server', e));
+  srv.listen(port, '127.0.0.1', () => journal(`Web page: open http://localhost:${port} in your browser`));
+}
+
 // ------------------------------------------------------------------ main loop
 let stopping = false;
 process.on('SIGINT', () => { if (stopping) process.exit(0); stopping = true; journal('Stopping after the current step (Ctrl+C again to quit now)…'); });
 async function pass() {
-  for (const m of MARKETS) {
+  refreshMarkets();
+  for (const m of [...MARKETS]) {
     if (stopping) return;
+    if (!MARKETS.includes(m)) continue; // unticked in the web page meanwhile
     try {
       const st = await marketStatus(m), S = marketState(m);
+      statusCache[m.id] = { open: st.open, last: st.last, checked: new Date().toISOString(), opens: st.start, closes: st.end };
       if (st.open) await intraday(m, st);
       else if (st.last && st.last !== S.lastDaily) await dailyCycle(m);
     } catch (e) { oops(m.id, e); }
@@ -399,14 +472,15 @@ async function pass() {
 async function main() {
   const cmd = process.argv[2];
   if (cmd === 'report') { process.stdout.write(report()); return; }
-  journal(`Moli PC trainer started – ${MARKETS.length} markets, data folder ${DATA}`);
+  journal(`Moli PC trainer started – ${MARKETS.length} markets (${MARKETS.map((m) => m.id).join(', ')}), data folder ${DATA}`);
+  if (cmd !== 'once') startServer();
   let lastReport = 0;
   do {
     const until = Date.now() + LOOP_MIN * 60e3;
     await pass();
     if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } }
     // spare time until the next market check → train on the past
-    do { if (stopping) break; try { await trainingJob(); } catch (e) { oops('training', e); } } while (cmd !== 'once' && Date.now() < until);
+    do { if (stopping) break; let ran = false; try { ran = await trainingJob(); } catch (e) { oops('training', e); } if (!ran) await sleep(20000); } while (cmd !== 'once' && Date.now() < until);
     if (cmd === 'once') { report(); break; }
   } while (!stopping);
   saveShared(); journal('Stopped.');
