@@ -1,0 +1,151 @@
+# Moli Trader – complete handoff
+
+Hand this file (and `moli-trader-everything.zip`) to Claude on your PC. It explains what the project is, how it is built, every important decision, the honest test results, and how to keep working on it.
+
+- **Repository:** `github.com/anmolbir999-ux/molimoney.github.io` (branch `main`; development branch `claude/stock-trading-tutor-q5t2zt`)
+- **Current app version:** v26 (`app/PaperTrader.apk`)
+- **What the zip contains:** the whole repository at the latest commit, this file, the Android signing key (`app/android/keystore/release.jks`, password `android` – keep it private), and the helper test scripts used during development (`tools/`).
+
+---
+
+## 1. What this is
+
+1. **Lessons** (`lessons/`) – a tutor course on the Indian stock market and algorithmic trading, Parts 1–5 plus 3B (Nifty basics, charts, quant strategies, how big firms do it, a first algorithm, books). Not financial advice.
+2. **Python algo toolkit** (`algo/`) – backtester, Indian costs (`costs.py`), indicators, strategies, metrics, pairs trading, factor portfolio, portfolio risk, SEBI rules notes, a Zerodha Kite live-trading skeleton (`live_kite.py`). See `algo/README.md`.
+3. **PC trainer** (`pc/`) – `node pc/moli-pc.js` runs 24/7 on a PC: paper trades 14 countries' markets (India, USA, Japan, UK, Germany, France, Switzerland, Hong Kong, China, Korea, Australia, Singapore, Canada, Brazil) while they are open, trains on the past the rest of the time, and records every trade, profit/loss, mistake, prediction cone and Buy/Sell call in `.txt` files (in `moli-data/`) for later analysis. See section 9 and `pc/README.txt`.
+4. **Android app "Moli Trader"** (`app/`) – a phone app that **paper trades** NSE stocks with free Yahoo Finance daily data, learns from its mistakes, trains on the past, shows chart predictions, and compares itself honestly with an index fund. It never trades real money. See `app/README.md` for the full feature list.
+
+The user's style preferences: short replies ("just do the work, tell me if you need me"), merge everything via PRs, honest numbers, a design matching their "Moli" finance app (cream/clay/sage/ochre palette, buddy mascot, pill bottom nav, + button sheet).
+
+---
+
+## 2. App architecture
+
+```
+app/
+  web/                 ← the whole app (plain HTML/CSS/JS, no framework, no build step)
+    index.html         ← shell: #view, bottom tabs, + sheet, composer, toast
+    style.css          ← design system (light + dark), [hidden]{display:none!important}
+    engine.js          ← pure trading/learning engine (UMD: works in the browser AND Node for tests)
+    app.js             ← UI, data downloads, chat, training screens, charts (SVG drawn by hand)
+  android/             ← tiny native wrapper: a WebView that loads web/ from assets/www
+    src/com/molimoney/markets/
+      MainActivity.java  ← WebView setup, file picker result, back button
+      Bridge.java        ← window.Android.*: get(url) HTTP, load/save state file, download to Downloads/Moli,
+                           pickFile, reminders, notify(title,text)
+      HttpTask.java, JsCall.java, PickFile.java, LinkClient.java, Reminders.java, ReminderReceiver.java, BootReceiver.java
+    build_apk.sh       ← builds WITHOUT Gradle: aapt2 → javac (-source 8) → d8 → zipalign → apksigner
+  tests/rotation_backtest.js ← reproducible honest backtest of the Momentum account
+  README.md            ← user-facing feature documentation (keep it updated)
+```
+
+**JS ↔ Android:** `window.Android` (the Bridge). Async results come back through `window.__resolve(id, ok, body)`. In a desktop browser the app falls back to `fetch` and `localStorage`, which is how it is tested.
+
+**Build (Linux/macOS/WSL):** JDK 17+, Android SDK with `platforms;android-34` and `build-tools;34.0.0`, then
+`cd app/android && VERSION_CODE=27 VERSION_NAME=27.0 ./build_apk.sh` → `app/PaperTrader.apk`.
+Always sign with the same `keystore/release.jks` (password `android`) or the phone will refuse the update (the user would have to uninstall and lose their paper account – they can back it up first via Settings → Data → Full backup, and restore via Import).
+**d8 gotcha:** avoid anonymous inner classes in Java – d8 crashed on them; use small top-level classes implementing `Runnable` etc.
+
+**State:** one JSON object `st` (saved to `files/state.json` on the phone, `localStorage['pt_state']` in a browser). `E.migrate(st)` upgrades old states – always add new fields with defaults there or at load.
+
+---
+
+## 3. The engine (`app/web/engine.js`)
+
+### Data & fills
+- `parseYahoo(json)` → `{ bars: {d,o,h,l,c,v,ac}, divs, splits }` (raw prices are split-adjusted, `ac` also dividend-adjusted; today's half-formed candle is dropped during market hours).
+- **Causal daily stepping:** signal at a session's close → fill at the next session's open. Indian costs (`cost()`: STT, stamp duty, GST, exchange/SEBI fees, DP charge) + 0.05% slippage. Dividends credited, splits applied (`applySplits`).
+- `begin(st,data,nifty)` / `stepDays(ctx,n)` / `finish(ctx)` / `run(...)`. Running in one go or in pieces must give identical results (`inc.js` check).
+- A brand-new account counts the latest completed session as paper day 1 (so it can buy at the next open).
+
+### Per-stock paper account (your chosen stocks)
+- Each stock has hidden **shadow accounts**, one per strategy (`STRATEGIES`: buy & hold, SMA/EMA cross, MACD trend, Donchian, RSI dip, Bollinger, OBV volume trend, 55-day breakout on volume, signal score, trend hold; quick: RSI-2 dip, pullback to EMA 20, volume breakout).
+- **Styles** (`BRAIN_DEFAULTS`, presets):
+  - **Beat the Nifty** (`BEAT_PRESET`, the default): stay invested in every stock, join trends already under way, no stop-loss, no strategy switching. Optional crash filter (`crashGap` 5/8/12/100 = never) – **off by default** after the honest re-test. Learned rules and mistake memory are recorded but don't block buys in this style.
+  - **Normal**: every `reviewEvery` sessions pick the strategy with the best trailing-year Sharpe (if ≥ `minScore`), else cash.
+  - **Quick**: quick strategies judged by average profit per trade; profit target / stop / time limit.
+- **Learning:** closed shadow trades are tagged with entry conditions (`FEATURES`: market below 200-day, overextended, low volume, high volatility, below own 200-day); `updateRules` learns "avoid buying when…" rules from evidence (and unlearns them).
+- **Mistake memory:** a live/sim trade losing > 1% notes a fingerprint (stock + strategy + warning signs) and blocks that exact setup; shadows track what avoiding it saved; forgiven if it would have won more often.
+- **Train on the past:** `newTraining`, `evaluate`, `periodStats`; repeat-until-best search (`makeOptimizer` hill-climb, `makeEvolver` evolution, walk-forward in app.js) with a 70/30 unseen-data check; `teach`/`importBrain`/`readBrain` move evidence and mistakes between brains.
+- `fillNow(st, live, today, rot, rotData)` – fills queued orders at live prices during market hours.
+
+### Momentum rotation account (portfolio level)
+- `newRot`, `rotRun` (incremental), `rotRank`, `rotTargets`, `rotExecute`. Monthly: rank stocks by 12-month return skipping the last month, hold the top 10 weighted by inverse volatility, keep holdings while in the top 20, avoid selling winners that turn long-term within 45 days, go to cash when the Nifty is 5% below its 200-day average.
+- **Real Nifty 50 membership** (`NIFTY50_HIST`, Jan 2008–Aug 2025, from github.com/vishalvx/nifty-indices-datasets, MIT, reconstructed from NSE press releases, approximate) – backtests can only pick stocks that were in the index on that date. Live uses the current `NIFTY50` list.
+- Tax per sale date (`taxRates`: STCG 15% → 20% from 23 Jul 2024; LTCG 0% before Apr 2018, 10% above ₹1 lakh, 12.5% above ₹1.25 lakh from 23 Jul 2024), settled each financial year; slippage by traded value (0.05–0.4%); dividends; splits.
+- `monteCarlo(key)` – 5-year block bootstrap using embedded monthly returns (`MC_SERIES`) from the honest backtests.
+
+### Predictions (display only – they never drive trades in Beat or Momentum)
+- `predict(bars,{nifty})`: candlestick patterns, chart patterns, trend/momentum signals each scored on the stock's own ~5 years (5- and 20-session forward odds vs a normal day); support/resistance (`srLevels`); 2-week trend cone (`projection`); trend now + 20-session forecast (`trendForecast`, small logistic model with walk-forward honest score); indicator call Buy/Hold/Sell (5 checks incl. OBV) with its track record; volume/OBV series.
+- `predictAt(bars,nifty,date)` – the same as it looked on a past date (no look-ahead); `trendCalls`/`scoreCalls` for training runs.
+
+---
+
+## 4. App screens (`app/web/app.js`)
+
+Home (account card, Momentum card, orders card, scorecard vs index fund, Moli's tips, market clock, positions) · Activity (charts incl. index-fund line, trades, chart predictions on any of the last 250 days) · Train (watch one run / repeat until best: step, evolution, walk forward; comparisons with Beat the Nifty and Momentum; trend calls; chart predictions with date slider) · Guide (suggestions, 5-year outcome ranges, predictions, live prediction scorecard, mistakes, rules) · Stock page (candles + volume/OBV, indicator call, read, trend, cone, S/R, patterns) · Momentum page (holdings, ranking, orders, live scorecard, 5-year ranges, honest test, settings, CSV) · Settings (style, crash filter, money, reminders, downloads, brain export/import, backup) · Chat (natural-language commands, see `STRAT_HELP`).
+
+Live fills: during 9:15–15:30 IST an Update fills queued orders at Yahoo's live price (`range=1d&interval=5m` → `meta.regularMarketPrice`).
+
+---
+
+## 5. Honest results (the most important section)
+
+All after costs; momentum/equal-weight also after tax; benchmark = NIFTYBEES (the Nifty **with dividends**).
+
+| Approach (real Nifty 50 membership) | 2010–19 | 2020–26 (holdout) | 2010–26 | Worst fall |
+|---|---|---|---|---|
+| Momentum top 10, 5% crash filter | 9.5%/yr | 7.8%/yr | 8.6%/yr | −32% |
+| Hold every member equally, no crash filter | 8.1%/yr | 16.5%/yr | 11.5%/yr | −39% |
+| Same with 5% crash filter | 5.3%/yr | 10.6%/yr | ~7.4%/yr | −25% |
+| **Nifty with dividends** | **9.4%/yr** | **12.3%/yr** | **10.6%/yr** | |
+
+Lessons learned (please don't repeat these mistakes):
+- An earlier momentum test showed **+12.2%/yr** because it used "the 50 most-traded stocks" instead of real index membership – hindsight, not skill. Before that, a version using today's stocks showed +17%/yr.
+- The old per-stock "brain" (strategy switching by Sharpe) lagged the Nifty badly in bull markets (sat in cash, whipsawed).
+- Top-5 momentum looked great on 2010–19 (+14.3%/yr) and failed on 2020–26 (+6.0%) – overfitting.
+- Crash filters, gradual 50% exposure and volatility targeting all cost return in honest tests.
+- Trend forecasts and candlestick/pattern odds are about as good as a coin flip on big Indian stocks (the app shows their live scores).
+- Nifty Midcap 50 (2020–26): holding all members (+19.8%/yr) beat momentum top 10 (+15.8%).
+- Monte Carlo, ₹1 lakh over 5 years: momentum median ₹1.58 lakh (beats the index fund 43% of the time), equal-weight Nifty 50 ₹1.74 lakh (66%), index fund ₹1.68 lakh.
+- Some delisted former members have no Yahoo data (HDFC Ltd, Satyam, Ranbaxy, Cairn, Reliance Capital) – a small remaining bias.
+
+**Current advice in the app:** run both paper accounts 6–12 months without changing rules; if they are still behind the index fund, the honest answer is to buy the index fund.
+
+---
+
+## 6. Testing
+
+- **Engine in Node:** `const E = require('./app/web/engine.js')` – everything is pure functions.
+- **Honest backtest:** `node app/tests/rotation_backtest.js data-dir download` (downloads ~90 stocks + Nifty + NIFTYBEES from Yahoo, then prints tuning / holdout / full-period results).
+- **UI:** Playwright headless Chromium at 390×844; open `app/web/index.html` via `file://`, route `https://query1.finance.yahoo.com/**` to saved JSON files (requests with `period1` → "old" folder for training, others → "now" folder; `range=1d` → a fake live quote). Mock the clock with `page.clock.install(...)` to test market hours. Examples in `tools/` (paths inside are from the old cloud machine – change them).
+- Checks that must stay true: incremental vs one-shot runs equal (`tools/inc.js`, `tools/rotinc.js`); no page errors; light and dark themes.
+
+---
+
+## 7. Ideas not done yet / next steps
+
+1. Let the live paper accounts run 6–12 months and judge them with the scorecard (don't tune rules meanwhile).
+2. Get price data for the missing delisted members (paid data) to remove the last survivorship bias.
+3. Fundamentals (earnings, debt) – needs point-in-time data; free sources don't have it.
+4. If anything is ever used with real money: alerts only, the user places orders on their broker; never auto-trade until a year of live results.
+5. The app's Yahoo endpoints are unofficial and may change or rate-limit.
+
+## 8. Version history (short)
+
+v1–v13 paper trading, brain, training, quick mode, Moli design, predictions, brain export/import, charts · v14 quick-mode fix · v15 mistake memory · v16 trend prediction · v17–19 trend calls and chart predictions in training · v20 Beat the Nifty, volume/OBV/indicator call, chart predictions for the paper account · v21 Beat comparison in training, early-2008 Nifty average fix · v22–23 Momentum account and comparison in training · v24 honest re-test (real membership), index-fund scorecard, 5-year ranges, prediction scoring, rebalance alerts, tax by date · v25 fix accounts sitting in cash · v26 live-price fills.
+
+---
+
+## 9. PC trainer (`pc/`) – records for analysis
+
+- `pc/moli-pc.js` (Node 18+, no dependencies; reuses `app/web/engine.js`), `pc/markets.js` (14 markets, index + ~10 large caps each), `pc/start-windows.bat` / `pc/start-mac-linux.sh` (auto-restart loop), `pc/README.txt` (user guide).
+- **Loop (every 10 min):** for each market, Yahoo's `currentTradingPeriod` says whether it is open.
+  - **Open:** fetch live prices; fill queued orders of both accounts at the live price once per session; log where each price sits in yesterday's cone (`cone_live.txt`, every 30 min or when it crosses an edge).
+  - **New close available:** daily cycle – brain account (`E.run`, normal style, mistake memory), predictions for every stock (`predictions.txt`), scoring of 20-session-old predictions (`prediction_results.txt`), the cone account session by session (catching up missed days with `predictAt`), `equity.txt`, a journal line.
+  - **Spare time:** `trainingJob()` – a random 2-year window of one market (history cached in `moli-data/cache`, refreshed weekly; Yahoo needs `period1=0&period2=now` for daily history – `range=max` returns MONTHLY bars), brain account via `E.evaluate`, cone account via `predictAt(...,{noTrend:true})` each session, every 5th prediction scored (`training_predictions.txt`).
+- **Cone account rules:** buy at the next open when the indicator call is Buy (score ≥ 4) and the 2-week cone slopes up, unless the setup bucket (`score|cone_up/down|lean`) is learned to lose; sell when the close is below the cone's lower edge (sessions 1–10), above its upper edge (take profit), the call turns Sell, or after 20 sessions. Costs 0.10% per side + 0.05% slippage. Cones are stored in REAL prices (predictions use dividend-adjusted prices; divide by adjusted/real).
+- **Learning:** every closed cone trade (training or live) updates its bucket; ≥ 20 trades averaging < −0.5% → skip (`lessons.txt`); ≥ 40 trades averaging ≥ 0 → use again. Training teaches the live account.
+- **Dates:** each exchange's own calendar (`meta.gmtoffset`); today's unfinished candle is dropped while the market is open.
+- First test run (India, 2019–21 window): brain +15.2%, cone +23.4%, index +41.4%; training predictions: cone held at day 10 in 85% (target ~90%), Buy calls right 60% vs a 60% base rate (no edge yet).
+- **Analysing the records:** start with `report.txt`; `trades.txt`/`training_trades.txt` have the cone at entry, call score, lean, exit reason; `prediction_results.txt`/`training_predictions.txt` say whether each cone held and each call was right – compare with the base rate (how often the price simply rose).
