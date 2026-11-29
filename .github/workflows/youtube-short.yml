@@ -34,7 +34,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install ffmpeg, Cairo and fonts
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation libcairo2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation fonts-comic-neue libcairo2-dev pkg-config
 
       - name: Install Python packages
         run: pip install -r youtube/requirements.txt

@@ -13,6 +13,8 @@ FACE_INK = (0.11, 0.11, 0.12)
 POS_X = {"far_left": 225, "left": 375, "center": 540, "right": 705, "far_right": 855}
 STAGE_ZOOM = 1.32  # characters and objects are drawn bigger than the backdrop so they read on a phone
 TPL = None  # the per-video Template (see templates.py), set by render.py
+COMIC = False  # flat colours, no gradients or depth lines (comic.py turns this on)
+BLOCKY = False  # blocky trees for the blocky-avatar style
 SIZE = {"small": 0.65, "medium": 1.0, "large": 1.25}
 
 # sky top, sky bottom, ground, dark?
@@ -151,12 +153,17 @@ def sphere(cr, x, y, r, rgb, outline, width=7):
 def draw_background(cr, setting: str, t: float, seed: int):
     top, bottom, ground, dark = SETTINGS.get(setting, SETTINGS["day_outdoor"])
     rnd = random.Random(seed)
-    g = cairo.LinearGradient(0, 0, 0, GROUND)
-    g.add_color_stop_rgb(0, *hex2rgb(top))
-    g.add_color_stop_rgb(1, *hex2rgb(bottom))
-    cr.rectangle(-400, -400, W + 800, GROUND + 400)
-    cr.set_source(g)
-    cr.fill()
+    if COMIC:
+        cr.rectangle(-400, -400, W + 800, GROUND + 400)
+        cr.set_source_rgb(*hex2rgb(top) if dark else hex2rgb(bottom))
+        cr.fill()
+    else:
+        g = cairo.LinearGradient(0, 0, 0, GROUND)
+        g.add_color_stop_rgb(0, *hex2rgb(top))
+        g.add_color_stop_rgb(1, *hex2rgb(bottom))
+        cr.rectangle(-400, -400, W + 800, GROUND + 400)
+        cr.set_source(g)
+        cr.fill()
 
     gr = hex2rgb(ground)
     ink = (0.95, 0.95, 0.95) if dark else FACE_INK
@@ -234,6 +241,11 @@ def draw_background(cr, setting: str, t: float, seed: int):
             y = (rnd.uniform(0, GROUND) + t * rnd.uniform(60, 140)) % (GROUND + 200) - 100
             circle(cr, x, y, rnd.uniform(3, 7), fill=(1, 1, 1), alpha=0.9)
 
+    if COMIC:
+        cr.rectangle(-400, GROUND, W + 800, H - GROUND + 400)
+        cr.set_source_rgb(*gr); cr.fill()
+        line(cr, [(-400, GROUND), (W + 400, GROUND)], 9, (0.05, 0.05, 0.05))
+        return dark
     gg = cairo.LinearGradient(0, GROUND, 0, H + 200)
     gg.add_color_stop_rgb(0, *(min(1, c * 0.85 + 0.15) for c in gr))
     gg.add_color_stop_rgb(1, *(c * 0.55 for c in gr))
@@ -267,7 +279,7 @@ def draw_object(cr, kind, x, s, t, ink, dark):
         cr.rectangle(-40, -140, 80, 140); shape(cr, (0.55, 0.35, 0.2), ink)
         cr.rectangle(60, -210, 65, 60); shape(cr, (1, 0.9, 0.5) if dark else (0.7, 0.88, 1), ink)
         cr.restore()
-    elif kind == "tree" and TPL is not None:
+    elif kind == "tree" and BLOCKY:
         cr.save(); cr.translate(x, g); cr.scale(s, s)
         cr.rectangle(-26, -230, 52, 230); shape(cr, (0.5, 0.33, 0.2), ink)
         cube(cr, 0 + math.sin(t * 1.3) * 3, -330, 230, 1, (0.3, 0.66, 0.3), ink, 7)
@@ -946,7 +958,7 @@ def draw_frame(cr, scene, idx: int, t: float, dur: float, total_t: float, total_
         if k < 0.02:  # a near-zero scale makes cairo's matrix singular
             continue
         cr.save(); cr.translate(x, GROUND); cr.scale(k, k); cr.translate(-x, -GROUND)
-        (draw_blocky if TPL is not None else draw_figure)(cr, ch, x, t, dur, ink, dark)
+        (draw_blocky if BLOCKY else draw_figure)(cr, ch, x, t, dur, ink, dark)
         cr.restore()
     cr.restore()
 

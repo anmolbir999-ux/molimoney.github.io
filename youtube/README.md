@@ -1,24 +1,24 @@
-# YouTube Shorts bot: animated blocky-avatar stories
+# YouTube Shorts bot: comic-book story Shorts
 
 GitHub Actions runs `.github/workflows/youtube-short.yml` **4 times a day**. Each run:
 
-1. **Researches keywords.** Claude uses web search to find what people are searching for in that story genre right now.
-2. **Writes and storyboards a story.** Claude writes an original story of about 60 seconds, split into 10–16 scenes. Each scene lists the setting, the stick figures (their action, expression, hat, prop and speech bubble), the objects and the camera move. Claude also writes an SEO title, description, tags and hashtags, and an on-screen hook line. It reads `history.json` so it never repeats a premise.
-3. **Voices each scene** with free Microsoft Edge neural voices (`edge-tts`), so the animation cuts exactly when the narration moves on.
-4. **Animates it** (`animate.py`, Cairo) with chunky, blocky game-style avatars: cube heads and block limbs in 3D shading, soft shadows and a perspective floor. Every character has its own voice. It adds parallax camera moves (zoom, pan, shake), pop-in animation, scene-cut flashes, a top progress bar, and a big hook line for the first 2.5 seconds. Captions highlight each word as it is spoken.
-5. **Uploads to YouTube** with the SEO metadata, marked as AI-generated (`containsSyntheticMedia`). The MP4 is also kept as a workflow download for 14 days.
+1. **Researches keywords.** Claude searches the web for what people are searching for right now.
+2. **Picks a premise.** Claude pitches 6 premises and scores each one for curiosity, surprise, stakes and novelty. The code keeps the best one.
+3. **Writes the story to a retention playbook,** based on how curiosity, dopamine and attention work (see [RETENTION.md](RETENTION.md)). It uses a hook in the first second, broken expectations, open loops, rising stakes, re-hooks and a twist that loops back to the start. The delivery is high energy, and the characters speak their own lines.
+4. **Edits for retention.** A second Claude pass cuts anything a viewer would swipe away on.
+5. **Animates it in comic-book style** (`comic.py`): ink-outlined, cel-shaded characters, halftone dots, speed lines, panels that slam in, close-up panels, onomatopoeia starbursts and comic speech bubbles.
+6. **Voices it.** There's a narrator plus a different voice for each character, with whooshes on every cut and hits on the big moments.
+7. **Uploads it** with SEO metadata, marked as AI-generated.
 
-**Every video uses a different random template** (`templates.py`, saved to `template.json`): caption font, size, colour, words per caption, boxed or outlined style and tilt; hook style; scene transitions (flash, zoom punch, wipe, dip to black); camera energy; progress bar; vignette and colour grade; narrator voice and speed; character voices; and sound-effect volume. Whoosh effects play on every cut, and a hit plays on the hook.
+**Every video uses a different random template** (`templates.py`, saved to `template.json`): caption font, size, colour and style; hook style; camera energy; progress bar; colour grade; voices; and sound-effect volume.
 
-The dialogue is high-energy: big specific stakes, escalation, a re-hook every few seconds, and characters who argue and react in their own voices.
-
-Retention tricks built in: a hook within the first 3 seconds, a new scene every 3–5 seconds, open loops, a twist at the end, and a last line that loops back to the first.
+The comic font is [Bangers](fonts/OFL.txt) (SIL Open Font License).
 
 ## One-time setup
 
 ### 1. Claude API key
 Create a key at https://console.anthropic.com. Then go to GitHub → repo **Settings → Secrets and variables → Actions → New repository secret** and add it as `ANTHROPIC_API_KEY`.
-Each video costs a few US cents in Claude usage (keyword research plus the story).
+Each video makes 4 Claude calls (research, pitches, story, edit), which comes to roughly 10–25 US cents.
 
 ### 2. YouTube upload access
 1. Go to https://console.cloud.google.com and create a project. Enable **YouTube Data API v3**.
@@ -41,13 +41,13 @@ YouTube's free API quota allows about 6 uploads a day, so don't go above 6 runs.
 
 ## Options
 - **Background music:** put royalty-free `.mp3` files you have the rights to in `youtube/music/`. A random one is mixed in quietly under the voice.
-- **Look and feel:** settings, objects, actions and expressions are all drawn in `animate.py`. Change `STAGE_ZOOM` to make the characters bigger or smaller.
+- **Look and feel:** characters and panels are drawn in `comic.py`, and settings and objects in `animate.py`.
 - **Privacy:** set a repository *variable* named `YT_PRIVACY` to `private` or `unlisted` (the default is `public`).
 - **Genres:** edit `GENRES` in `story.py`.
 
 ## Run locally
 ```
-pip install -r youtube/requirements.txt   # also needs ffmpeg and libcairo2-dev
+pip install -r youtube/requirements.txt   # also needs ffmpeg, libcairo2-dev and fonts-comic-neue
 cd youtube && ANTHROPIC_API_KEY=... python make_video.py --no-upload
 ```
 

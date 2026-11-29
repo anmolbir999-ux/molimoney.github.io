@@ -11,9 +11,25 @@ from pathlib import Path
 import cairo
 import edge_tts
 
-import animate
-from animate import H, W, draw_frame
+import comic
+from animate import H, W
+from comic import draw_frame
 from templates import HIGHLIGHTS, RGB, random_template
+
+FONTS = Path(__file__).parent / "fonts"
+
+
+def _install_fonts() -> None:
+    """Make the bundled comic font visible to Cairo (via fontconfig); libass gets it via fontsdir."""
+    dest = Path.home() / ".local/share/fonts"
+    dest.mkdir(parents=True, exist_ok=True)
+    changed = False
+    for f in FONTS.glob("*.ttf"):
+        if not (dest / f.name).exists():
+            (dest / f.name).write_bytes(f.read_bytes())
+            changed = True
+    if changed:
+        subprocess.run(["fc-cache", "-f"], check=False, capture_output=True)
 
 FPS = 30
 MUSIC = Path(__file__).parent / "music"  # optional: your own royalty-free .mp3 tracks
@@ -54,6 +70,8 @@ def _esc(s: str) -> str:
 
 def _captions(words, hook, duration, path: Path, tpl) -> None:
     hl = HIGHLIGHTS[tpl.highlight]
+    size = int(tpl.caption_size * (1.55 if tpl.caption_font == "Bangers" else 1.1))  # Bangers is a narrow face
+    hook_size = 150 if tpl.caption_font == "Bangers" else 104
     hook_c = HIGHLIGHTS[tpl.hook_color]
     cap_border = "3,14,0" if tpl.caption_box else "1,8,4"
     hook_border = "3,18,0" if tpl.hook_box else "1,9,5"
@@ -63,11 +81,11 @@ def _captions(words, hook, duration, path: Path, tpl) -> None:
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding",
-        f"Style: Cap,{tpl.caption_font},{tpl.caption_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,"
+        f"Style: Cap,{tpl.caption_font},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,"
         f"100,100,0,0,{cap_border},2,60,60,{tpl.caption_margin},1",
-        f"Style: Hook,{tpl.caption_font},84,{hook_c if not tpl.hook_box else '&H00FFFFFF'},&H00FFFFFF,"
+        f"Style: Hook,{tpl.caption_font},{hook_size},{hook_c if not tpl.hook_box else '&H00FFFFFF'},&H00FFFFFF,"
         f"{'&H00000000' if not tpl.hook_box else hook_c.replace('&H00', '&H20')},&H00000000,-1,0,0,0,"
-        f"100,100,0,0,{hook_border},8,70,70,200,1",
+        f"100,100,0,0,{hook_border},8,70,70,150,1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         f"Dialogue: 2,{_ts(0)},{_ts(min(2.6, duration))},Hook,,0,0,0,,"
         "{\\fscx40\\fscy40\\t(0,180,\\fscx110\\fscy110)\\t(180,280,\\fscx100\\fscy100)}" + _esc(hook.upper()),
@@ -122,7 +140,7 @@ def _voiceover(story, tpl, out_dir: Path):
     return timings, words, t
 
 
-def _mix_audio(tpl, timings, total, out_dir: Path) -> None:
+def _mix_audio(tpl, timings, total, out_dir: Path, hits=(0.0,)) -> None:
     """Voice + a whoosh on every cut + a hit on the hook + optional music -> mix.wav."""
     _ff("-f", "lavfi", "-i", "anoisesrc=d=0.45:c=pink:a=0.8", "-af",
         "highpass=f=300,lowpass=f=5000,afade=t=in:d=0.18,afade=t=out:st=0.2:d=0.25", "whoosh.wav", cwd=out_dir)
@@ -130,6 +148,7 @@ def _mix_audio(tpl, timings, total, out_dir: Path) -> None:
         "[0]afade=t=out:st=0.05:d=0.55,volume=1.6[a];[1]afade=t=out:d=0.25,volume=0.4[b];[a][b]amix=2:normalize=0",
         "hit.wav", cwd=out_dir)
     inputs = ["-i", "voice.wav", "-i", "whoosh.wav", "-i", "hit.wav"]
+    hits = list(hits) or [0.0]
     cuts = [start for start, _ in timings[1:]]
     fc = [f"[1]asplit={max(len(cuts), 1)}" + "".join(f"[w{i}]" for i in range(max(len(cuts), 1)))]
     mix = ["[0]"]
@@ -139,8 +158,11 @@ def _mix_audio(tpl, timings, total, out_dir: Path) -> None:
         mix.append(f"[d{i}]")
     if not cuts:
         fc.append("[w0]anullsink")
-    fc.append(f"[2]volume={tpl.sfx_volume * 1.6:.2f}[h]")
-    mix.append("[h]")
+    fc.append(f"[2]volume={tpl.sfx_volume * 1.6:.2f},asplit={len(hits)}" + "".join(f"[hs{i}]" for i in range(len(hits))))
+    for i, h in enumerate(hits):
+        ms = int(h * 1000)
+        fc.append(f"[hs{i}]adelay={ms}|{ms}[h{i}]")
+        mix.append(f"[h{i}]")
     music = sorted(MUSIC.glob("*.mp3")) if MUSIC.exists() else []
     if music:
         inputs += ["-stream_loop", "-1", "-i", str(random.Random(tpl.seed).choice(music).resolve())]
@@ -155,18 +177,20 @@ def render(story, out_dir: Path, tpl=None) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     tpl = tpl or random_template()
     (out_dir / "template.json").write_text(json.dumps(tpl.to_dict(), indent=2))
-    animate.TPL = tpl
+    comic.TPL = tpl
+    _install_fonts()
 
     timings, words, total = _voiceover(story, tpl, out_dir)
     total += 0.5
-    _mix_audio(tpl, timings, total, out_dir)
+    hits = [0.0] + [timings[i][0] + 0.08 for i, sc in enumerate(story.scenes) if sc.sfx_text and i > 0]
+    _mix_audio(tpl, timings, total, out_dir, hits)
     _captions(words, story.hook, total, out_dir / "captions.ass", tpl)
 
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
          "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", "mix.wav",
          "-map", "0:v", "-map", "1:a",
-         "-vf", f"eq=saturation={tpl.saturation:.2f}:contrast={tpl.contrast:.2f},ass=captions.ass",
+         "-vf", f"eq=saturation={tpl.saturation:.2f}:contrast={tpl.contrast:.2f},ass=captions.ass:fontsdir={FONTS.resolve()}",
          "-t", f"{total:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "short.mp4"],
         stdin=subprocess.PIPE, cwd=out_dir,
