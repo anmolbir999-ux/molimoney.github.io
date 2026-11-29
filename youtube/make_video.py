@@ -7,10 +7,11 @@ Usage:
 
 import argparse
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from render import render
+from render import render, render_cozy
 from story import write_story
 from upload import credentials_available, upload
 
@@ -22,12 +23,13 @@ def main() -> None:
     args = parser.parse_args()
 
     out_dir = Path(args.out) / datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
-    story = write_story()
+    style = os.environ.get("VIDEO_STYLE", "cozy")  # "cozy" (3D room + cards) or "comic"
+    story = write_story(style)
     print(f"Story: {story.title}")
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "story.json").write_text(story.model_dump_json(indent=2))
 
-    video = render(story, out_dir)
+    video = render_cozy(story, out_dir) if style == "cozy" else render(story, out_dir)
     print(f"Rendered: {video}")
 
     if args.no_upload:

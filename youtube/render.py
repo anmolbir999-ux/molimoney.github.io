@@ -70,8 +70,8 @@ def _esc(s: str) -> str:
 
 def _captions(words, hook, duration, path: Path, tpl) -> None:
     hl = HIGHLIGHTS[tpl.highlight]
-    size = int(tpl.caption_size * (1.55 if tpl.caption_font == "Bangers" else 1.1))  # Bangers is a narrow face
-    hook_size = 150 if tpl.caption_font == "Bangers" else 104
+    size = int(tpl.caption_size * {"Bangers": 1.55, "Poppins": 0.98}.get(tpl.caption_font, 1.1))  # faces differ in width
+    hook_size = {"Bangers": 150, "Poppins": 92}.get(tpl.caption_font, 104)
     hook_c = HIGHLIGHTS[tpl.hook_color]
     cap_border = "3,14,0" if tpl.caption_box else "1,8,4"
     hook_border = "3,18,0" if tpl.hook_box else "1,9,5"
@@ -116,9 +116,9 @@ def _voiceover(story, tpl, out_dir: Path):
     """Each scene is spoken separately (narrator or that character's own voice), so cuts match the lines."""
     names = []
     for sc in story.scenes:
-        for ch in sc.characters:
-            if ch.name.lower() not in names:
-                names.append(ch.name.lower())
+        for n in [ch.name for ch in getattr(sc, "characters", [])] + [sc.speaker]:
+            if n.lower() != "narrator" and n.lower() not in names:
+                names.append(n.lower())
     rnd = random.Random(tpl.seed)
     cast = {n: (tpl.character_voices[i % len(tpl.character_voices)], rnd.randint(-6, 8)) for i, n in enumerate(names)}
 
@@ -211,5 +211,93 @@ def render(story, out_dir: Path, tpl=None) -> Path:
         ff.stdin.write(surface.get_data())
     ff.stdin.close()
     if ff.wait() != 0:
+        raise RuntimeError("ffmpeg failed while encoding the video")
+    return out_dir / "short.mp4"
+
+
+# ---------------------------------------------------------------- cozy-room style
+
+SHOTS = Path(__file__).parent / "room" / "shots"
+
+
+def _background(story, timings, out_dir: Path, seed: int) -> Path:
+    """Cut the pre-rendered room shots into one background track matching the scene timings."""
+    rnd = random.Random(seed)
+    segs = []
+    for i, (scene, (_, dur)) in enumerate(zip(story.scenes, timings)):
+        clip = SHOTS / f"{scene.shot}.mp4"
+        if not clip.exists():
+            clip = SHOTS / "desk_wide.mp4"
+        length = _duration(clip)
+        dur = dur + (0.5 if i == len(timings) - 1 else 0)
+        vf = []
+        if rnd.random() < 0.4:
+            vf.append("reverse")  # play the camera move backwards for variety
+        if dur > length - 0.05:
+            vf.append(f"setpts={dur / length * 1.02:.4f}*PTS")  # slow the move down to fill the scene
+            start = 0.0
+        else:
+            start = rnd.uniform(0, length - dur)
+        vf += ["scale=1080:1920:flags=lanczos", "fps=30"]
+        seg = out_dir / f"bg{i:02d}.mp4"
+        _ff("-ss", f"{start:.3f}", "-i", str(clip), "-vf", ",".join(vf), "-t", f"{dur:.3f}", "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", seg.name, cwd=out_dir)
+        segs.append(seg.name)
+    (out_dir / "bg.txt").write_text("".join(f"file '{s}'\n" for s in segs))
+    _ff("-f", "concat", "-safe", "0", "-i", "bg.txt", "-c", "copy", "bg.mp4", cwd=out_dir)
+    return out_dir / "bg.mp4"
+
+
+def render_cozy(story, out_dir: Path, tpl=None) -> Path:
+    import cozy
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tpl = tpl or random_template()
+    tpl.caption_font = "Poppins"
+    tpl.caption_box = False
+    tpl.caption_margin = 540  # sit above the host, below the cards
+    tpl.caption_words = max(tpl.caption_words, 2)
+    (out_dir / "template.json").write_text(json.dumps(tpl.to_dict(), indent=2))
+    cozy.TPL = tpl
+    _install_fonts()
+
+    timings, words, total = _voiceover(story, tpl, out_dir)
+    total += 0.5
+    hits = [0.0] + [timings[i][0] + 0.1 for i, sc in enumerate(story.scenes) if i and sc.beat in ("twist", "reveal")]
+    _mix_audio(tpl, timings, total, out_dir, hits)
+    _captions(words, story.hook, total, out_dir / "captions.ass", tpl)
+    bg = _background(story, timings, out_dir, tpl.seed)
+
+    dec = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(bg), "-f", "rawvideo",
+                            "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-"], stdout=subprocess.PIPE)
+    enc = subprocess.Popen(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", "mix.wav",
+         "-map", "0:v", "-map", "1:a",
+         "-vf", f"eq=saturation={min(tpl.saturation, 1.12):.2f}:contrast={tpl.contrast:.2f},ass=captions.ass:fontsdir={FONTS.resolve()}",
+         "-t", f"{total:.2f}", "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "short.mp4"],
+        stdin=subprocess.PIPE, cwd=out_dir,
+    )
+    accent = RGB[tpl.progress_color]
+    frame_bytes = W * H * 4
+    last = bytearray(frame_bytes)
+    scene_i = 0
+    for f in range(int(total * FPS)):
+        t = f / FPS
+        while scene_i + 1 < len(timings) and t >= timings[scene_i + 1][0]:
+            scene_i += 1
+        start, dur = timings[scene_i]
+        raw = dec.stdout.read(frame_bytes)
+        buf = bytearray(raw) if len(raw) == frame_bytes else bytearray(last)
+        last = buf
+        surface = cairo.ImageSurface.create_for_data(buf, cairo.FORMAT_ARGB32, W, H)
+        cr = cairo.Context(surface)
+        prev = story.scenes[scene_i - 1] if scene_i else None
+        cozy.draw_overlay(cr, story.scenes[scene_i], scene_i, t - start, dur, t, total, accent, prev)
+        surface.flush()
+        enc.stdin.write(bytes(buf))
+    enc.stdin.close()
+    dec.kill()
+    if enc.wait() != 0:
         raise RuntimeError("ffmpeg failed while encoding the video")
     return out_dir / "short.mp4"
