@@ -16,7 +16,7 @@
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:12px; }
   .mk { cursor:pointer; } .mk:hover { border-color:var(--clay); } .mk.sel { border-color:var(--clay); box-shadow:0 0 0 2px var(--clay) inset; }
   .row { display:flex; justify-content:space-between; gap:10px; padding:4px 0; }
-  .pill { display:inline-block; border-radius:99px; padding:1px 9px; font-size:12px; font-weight:600; background:var(--line); color:var(--muted); }
+  .pill { white-space:nowrap; flex:none; display:inline-block; border-radius:99px; padding:1px 9px; font-size:12px; font-weight:600; background:var(--line); color:var(--muted); }
   .buy, .up, .open { background:#6f8f7533; color:var(--sage); } .sell, .down { background:#d9775a33; color:var(--clay); }
   .pos { color:var(--sage); } .neg { color:var(--clay); }
   .chips { display:flex; flex-wrap:wrap; gap:8px; } .chips label { border:1px solid var(--line); border-radius:99px; padding:5px 12px; cursor:pointer; background:var(--card); }
@@ -27,12 +27,34 @@
   .legend { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:var(--muted); margin-top:6px; }
   .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:5px; vertical-align:-1px; }
   a { color:var(--clay); }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:14px 0 4px; }
+  .btnlink { border:1px solid var(--line); border-radius:99px; padding:7px 16px; color:var(--ink); text-decoration:none; }
+  button.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  button.warn { background:var(--clay); color:#fff; }
+  .status { font-size:13px; padding:4px 12px; border-radius:99px; background:var(--card); border:1px solid var(--line); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--sage); margin-right:6px; }
+  .dot.paused { background:var(--clay); }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin:18px 0 6px; border-bottom:1px solid var(--line); }
+  .tabs a { padding:8px 14px; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; cursor:pointer; }
+  .tabs a.on { color:var(--ink); border-bottom-color:var(--clay); font-weight:600; }
+  pre { white-space:pre-wrap; font:12.5px/1.5 ui-monospace, Consolas, monospace; margin:0; }
 </style>
 </head>
 <body>
 <main>
   <h1>Moli PC Trainer</h1>
   <div class="sub" id="top">Loading…</div>
+  <div class="bar">
+    <span class="status" id="busy"><span class="dot"></span>…</span>
+    <button id="b_pause">Pause</button>
+    <button class="ghost" id="b_train">Training: on</button>
+    <button class="ghost" id="b_check">Check markets now</button>
+    <a href="/api/bundle" class="btnlink">⬇ Download all records (.txt)</a>
+  </div>
+  <nav class="tabs" id="tabs">
+    <a data-t="markets" class="on">Markets</a><a data-t="journal">Journal</a><a data-t="mistakes">Mistakes</a><a data-t="lessons">Lessons</a><a data-t="training">Training runs</a><a data-t="report">Report</a><a data-t="files">Files</a>
+  </nav>
+  <section id="tab_markets">
 
   <h2>Countries to trade (top 25 stocks each)</h2>
   <div class="card"><div class="chips" id="countries"></div>
@@ -43,7 +65,9 @@
   <div class="grid" id="markets"></div>
 
   <div id="detail"></div>
-  <p class="m">Paper trading only – no real money. Prices: Yahoo Finance (free, can be delayed). The page refreshes every minute. <a href="/api/report" target="_blank">Full report (report.txt)</a> · all records are .txt files in the moli-data folder.</p>
+  </section>
+  <section id="tab_other" hidden><div class="card"><div id="other">Loading…</div></div></section>
+  <p class="m">Paper trading only – no real money. Prices: Yahoo Finance (free, can be delayed). The page refreshes every 20 seconds. <a href="/api/report" target="_blank">Full report (report.txt)</a> · all records are .txt files in the moli-data folder.</p>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -51,10 +75,41 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': 
 const pct = (x) => (x == null || !isFinite(x) ? '–' : `${x >= 0 ? '+' : ''}${(+x).toFixed(2)}%`);
 const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 const num = (x) => (x == null ? '–' : (+x).toLocaleString(undefined, { maximumFractionDigits: 2 }));
-let ov = null, sel = null, selStock = null, md = null;
+let ov = null, sel = null, selStock = null, md = null, tab = 'markets';
+const TEXT = { journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
+  training: ['training_runs.txt', 'One line per training run on past data'], report: [null, 'Summary (also in report.txt, rewritten every hour)'], files: [null, 'All records – click to download'] };
+async function control(action) { await fetch('/api/control', { method: 'POST', body: JSON.stringify({ action }) }); load(); }
+$('b_pause').onclick = () => control(ov && ov.ctl.paused ? 'resume' : 'pause');
+$('b_train').onclick = () => control(ov && ov.ctl.training ? 'train-off' : 'train-on');
+$('b_check').onclick = () => { control('check'); $('b_check').textContent = 'Checking soon…'; };
+document.querySelectorAll('#tabs a').forEach((a) => { a.onclick = () => { tab = a.dataset.t; document.querySelectorAll('#tabs a').forEach((x) => x.classList.toggle('on', x === a)); showTab(); }; });
+function tsvTable(text, newestFirst) {
+  const lines = text.trim().split('\n'); if (lines.length < 2) return '<p class="m">Nothing yet.</p>';
+  const head = lines[0].split('\t'), rows = lines.slice(1).map((l) => l.split('\t')); if (newestFirst) rows.reverse();
+  return `<div class="scroll"><table><tr>${head.map((h) => `<th>${esc(h.replace(/_/g, ' '))}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>`;
+}
+let tabSeq = 0;
+async function showTab() {
+  const my = ++tabSeq;
+  $('tab_markets').hidden = tab !== 'markets'; $('tab_other').hidden = tab === 'markets';
+  if (tab === 'markets') return;
+  const [file, title] = TEXT[tab]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
+  try {
+    if (tab === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
+    else if (tab === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt.</p>`; }
+    else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += tab === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
+  } catch (e) { h += '<p class="m">Not available yet.</p>'; }
+  if (my === tabSeq) $('other').innerHTML = h + '</div>'; // ignore answers for a tab that is no longer shown
+}
 
 async function load() {
   try { ov = await (await fetch('/api/overview')).json(); } catch (e) { $('top').textContent = 'The trainer is not running – start it with start-windows.bat'; return; }
+  const c = ov.ctl || {};
+  $('busy').innerHTML = `<span class="dot ${c.paused ? 'paused' : ''}"></span>${esc(c.paused ? 'Paused' : c.busy || '')}${c.nextCheck && !c.paused ? ` · next market check ${new Date(c.nextCheck).toLocaleTimeString()}` : ''}`;
+  $('b_pause').textContent = c.paused ? '▶ Resume' : '⏸ Pause'; $('b_pause').className = c.paused ? 'warn' : '';
+  $('b_train').textContent = `Training: ${c.training ? 'on' : 'off'}`;
+  if (!c.checkNow) $('b_check').textContent = 'Check markets now';
+  if (tab !== 'markets') showTab();
   $('top').innerHTML = `Running since ${esc(ov.started.slice(0, 16).replace('T', ' '))} UTC · ${ov.trainingRuns} training runs · ${ov.skipped} setups learned to skip · updated ${new Date().toLocaleTimeString()}`;
   if (!$('countries').children.length) $('countries').innerHTML = ov.markets.map((m) => `<label><input type="checkbox" value="${m.id}" ${m.chosen ? 'checked' : ''}> ${esc(m.name)}</label>`).join('');
   $('markets').innerHTML = ov.markets.filter((m) => m.chosen).map((m) => {
@@ -135,7 +190,7 @@ $('save').onclick = async () => {
   const r = await fetch('/api/settings', { method: 'POST', body: JSON.stringify({ markets: ids }) });
   const j = await r.json(); $('saved').textContent = j.ok ? `Saved – ${ids.length} countries` : j.error; load();
 };
-load(); setInterval(load, 60000);
+load(); setInterval(load, 20000);
 </script>
 </body>
 </html>

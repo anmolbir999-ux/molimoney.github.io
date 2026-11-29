@@ -5,9 +5,12 @@ WHAT IT DOES
 - Paper trades the TOP 25 stocks of any of 14 countries you choose: India (NSE), USA (New York – NYSE/Nasdaq),
   Japan (Tokyo), UK, Germany, France, Switzerland, Hong Kong, China (Shanghai), South Korea, Australia, Singapore,
   Canada, Brazil. Pick the countries on the web page (below). Stock lists are in pc/markets.js.
-- WEB PAGE: while it runs, open http://localhost:8765 in your browser – tick the countries to trade, see each
-  market (open/closed, accounts vs the index), every stock's Buy/Sell call, trend and 2-week prediction cone,
-  a candlestick chart with the cone, what it will buy or sell at the next open, the latest trades and what it learned.
+- WEB PAGE (how you use it): it opens by itself in your browser when Moli starts – or go to http://localhost:8765.
+    Buttons: Pause / Resume (stops trading and training), Training on/off, Check markets now,
+             Download all records (every .txt in ONE file – send that to Claude).
+    Tabs:    Markets (tick the countries to trade; each market's accounts vs the index; every stock's Buy/Sell call,
+             trend and 2-week prediction cone; candlestick chart with the cone; next-open orders; latest trades),
+             Journal (live), Mistakes, Lessons, Training runs, Report, Files (download any single record file).
 - While a market is OPEN: every 10 minutes it gets live prices, fills waiting orders at the live price, and records
   where each price sits inside the prediction cone (inside / ABOVE / BELOW).
 - After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
@@ -23,7 +26,7 @@ WHAT IT DOES
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
 
 START
-- Windows: install Node.js 18+ from https://nodejs.org, then double-click pc\start-windows.bat
+- Windows: install Node.js 18+ from https://nodejs.org, then double-click pc\start-windows.bat (the web page opens by itself)
 - Mac/Linux: bash pc/start-mac-linux.sh
 - Leave the window open. Set the PC to never sleep (Windows: Settings → System → Power → Sleep: Never).
   If it is closed or the PC restarts, just start it again – it continues where it stopped and catches up.
@@ -48,14 +51,15 @@ opens in Notepad or Excel):
   errors.txt                 problems (missing data, network) – usually harmless
   (state/ and cache/ are the program's memory – don't edit them; you don't need to send them)
 
-SEND TO CLAUDE: zip the moli-data folder without state/ and cache/ (or just send the .txt files). Start with report.txt.
+SEND TO CLAUDE: on the web page press "Download all records (.txt)" and send that one file. (Or zip the moli-data folder
+without state/ and cache/.)
 
 COMMANDS
   node pc/moli-pc.js           run forever
   node pc/moli-pc.js report    print the summary now
   node pc/moli-pc.js once      one pass + one training run, then exit
   Settings (optional environment variables): MOLI_DATA = data folder, MOLI_MARKETS = e.g. india,usa,japan
-  (overrides the web page), MOLI_LOOP_MIN = minutes between market checks (default 10), MOLI_PORT = web page port (8765)
+  (overrides the web page), MOLI_LOOP_MIN = minutes between market checks (default 10), MOLI_PORT = web page port (8765), MOLI_NO_BROWSER=1 = don't open the browser
 
 NOTES – please read
 - Paper trading only. No real money, no broker. Prices come from Yahoo Finance's free, unofficial service
