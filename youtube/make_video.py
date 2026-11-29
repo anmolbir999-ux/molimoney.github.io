@@ -24,6 +24,10 @@ def main() -> None:
 
     out_dir = Path(args.out) / datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
     style = os.environ.get("VIDEO_STYLE", "cozy")  # "cozy" (3D room + cards) or "comic"
+    shots = Path(__file__).parent / "room" / "shots"
+    if style == "cozy" and not (shots / "desk_wide.mp4").exists():
+        print("Room shots not rendered yet (see room/build_room.py): using the comic style for now")
+        style = "comic"
     story = write_story(style)
     print(f"Story: {story.title}")
     out_dir.mkdir(parents=True, exist_ok=True)
