@@ -1390,8 +1390,13 @@
     const f = raw.c.map((c, i) => raw.ac[i] / c);
     const b = { o: raw.o.map((x, i) => x * f[i]), h: raw.h.map((x, i) => x * f[i]), l: raw.l.map((x, i) => x * f[i]), c: raw.ac.slice(), v: raw.v, d: raw.d };
     const n = b.c.length; if (n < 260) return null;
-    const { F, s20, s50 } = signalMatrix(b);
-    let trend = null; if (!opts.noTrend) { try { trend = trendForecast(b, opts.nifty); } catch (e) { trend = null; } }
+    const { F, s20, s50, s200: s200m } = signalMatrix(b);
+    let trend = null;
+    if (!opts.noTrend) { try { trend = trendForecast(b, opts.nifty); } catch (e) { trend = null; } }
+    else { // fast path: just the trend now (up / side / down) and how long it has lasted – no forecast model
+      const tsd = trendStates(b.c, s50, s200m), L = tsd.length - 1;
+      if (tsd[L]) { let age = 0; for (let k = L; k >= 0 && tsd[k] === tsd[L]; k--) age++; trend = { now: tsd[L], age, sl50: (s50[L] / s50[L - 20] - 1) * 100, fast: true }; }
+    }
     const base5 = fwdStats(b.c, null, 5), base20 = fwdStats(b.c, null, 20);
     const last = n - 1, active = [], recent = [];
     for (const k in SIGNALS) {
