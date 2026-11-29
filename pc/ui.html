@@ -38,6 +38,13 @@
   .tabs a { padding:8px 14px; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; cursor:pointer; }
   .tabs a.on { color:var(--ink); border-bottom-color:var(--clay); font-weight:600; }
   pre { white-space:pre-wrap; font:12.5px/1.5 ui-monospace, Consolas, monospace; margin:0; }
+  .verdict { font:500 19px/1.4 Georgia, serif; margin:4px 0 6px; }
+  .explain { color:var(--muted); font-size:13px; margin:4px 0 10px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:14px; margin:6px 0; }
+  .subtabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; } .subtabs a { border:1px solid var(--line); border-radius:99px; padding:4px 12px; font-size:13px; color:var(--muted); cursor:pointer; text-decoration:none; }
+  .subtabs a.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .two { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:12px; }
+  svg text { font-family:system-ui, sans-serif; }
 </style>
 </head>
 <body>
@@ -52,21 +59,23 @@
     <a href="/api/bundle" class="btnlink">⬇ Download all records (.txt)</a>
   </div>
   <nav class="tabs" id="tabs">
-    <a data-t="markets" class="on">Markets</a><a data-t="journal">Journal</a><a data-t="mistakes">Mistakes</a><a data-t="lessons">Lessons</a><a data-t="training">Training runs</a><a data-t="report">Report</a><a data-t="files">Files</a>
+    <a data-t="overview" class="on">Overview</a><a data-t="markets">Markets</a><a data-t="longterm">Long-term</a><a data-t="records">Records</a>
   </nav>
-  <section id="tab_markets">
-
-  <h2>Countries to trade (top 25 stocks each)</h2>
-  <div class="card"><div class="chips" id="countries"></div>
+  <section id="tab_overview"><div id="overview">Loading…</div></section>
+  <section id="tab_markets" hidden>
+  <details class="card"><summary>Choose countries (top 25 stocks each)</summary>
+    <div class="chips" id="countries" style="margin-top:10px"></div>
     <div style="margin-top:12px"><button id="save">Save countries</button> <span class="m" id="saved"></span></div>
-    <p class="m" style="margin:10px 0 0">Changes apply from the next market check (within 10 minutes). Training on the past also uses only these countries.</p></div>
-
-  <h2>Markets</h2>
+    <p class="m" style="margin:10px 0 0">Changes apply from the next market check (within 10 minutes). Training on the past also uses only these countries.</p></details>
+  <p class="explain">Each country has three paper accounts: the <b>cone</b> account trades the 2-week prediction cone + trend + Buy call, the <b>brain</b> account picks a strategy per stock and learns from mistakes, and <b>just holding all 25</b> buys every stock on day one and does nothing – the bar the other two must beat. Tap a country for its stocks and charts.</p>
   <div class="grid" id="markets"></div>
 
   <div id="detail"></div>
   </section>
-  <section id="tab_other" hidden><div class="card"><div id="other">Loading…</div></div></section>
+  <section id="tab_longterm" hidden><div id="lt">Loading…</div></section>
+  <section id="tab_records" hidden>
+    <nav class="subtabs" id="subtabs"><a data-r="journal" class="on">Journal</a><a data-r="mistakes">Mistakes</a><a data-r="lessons">Lessons</a><a data-r="training">Training runs</a><a data-r="report">Report</a><a data-r="files">Files</a></nav>
+    <div class="card"><div id="other">Loading…</div></div></section>
   <p class="m">Paper trading only – no real money. Prices: Yahoo Finance (free, can be delayed). The page refreshes every 20 seconds. <a href="/api/report" target="_blank">Full report (report.txt)</a> · all records are .txt files in the moli-data folder.</p>
 </main>
 <script>
@@ -75,14 +84,91 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': 
 const pct = (x) => (x == null || !isFinite(x) ? '–' : `${x >= 0 ? '+' : ''}${(+x).toFixed(2)}%`);
 const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 const num = (x) => (x == null ? '–' : (+x).toLocaleString(undefined, { maximumFractionDigits: 2 }));
-let ov = null, sel = null, selStock = null, md = null, tab = 'markets';
+let ov = null, sel = null, selStock = null, md = null, tab = 'overview', rtab = 'journal';
+const COL = { cone: 'var(--ochre)', brain: 'var(--slate)', hold: 'var(--sage)', index: 'var(--muted)', guess: 'var(--line)', clay: 'var(--clay)' };
 const TEXT = { journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
-  training: ['training_runs.txt', 'One line per training run on past data'], report: [null, 'Summary (also in report.txt, rewritten every hour)'], files: [null, 'All records – click to download'] };
+  training: ['training_runs.txt', 'One line per training run on past data'], report: [null, 'Summary (also in report.txt, rewritten every hour)'], longterm: [null, 'Long-term investing lab – what real history says about SIPs, panic-selling, spreading across countries, fees, missing the best days and adding gold (longterm_summary.txt, updated daily)'], files: [null, 'All records – click to download'] };
 async function control(action) { await fetch('/api/control', { method: 'POST', body: JSON.stringify({ action }) }); load(); }
 $('b_pause').onclick = () => control(ov && ov.ctl.paused ? 'resume' : 'pause');
 $('b_train').onclick = () => control(ov && ov.ctl.training ? 'train-off' : 'train-on');
 $('b_check').onclick = () => { control('check'); $('b_check').textContent = 'Checking soon…'; };
 document.querySelectorAll('#tabs a').forEach((a) => { a.onclick = () => { tab = a.dataset.t; document.querySelectorAll('#tabs a').forEach((x) => x.classList.toggle('on', x === a)); showTab(); }; });
+document.querySelectorAll('#subtabs a').forEach((a) => { a.onclick = () => { rtab = a.dataset.r; document.querySelectorAll('#subtabs a').forEach((x) => x.classList.toggle('on', x === a)); showTab(); }; });
+
+// ── tiny SVG charts (no libraries; drawn once per refresh, light on the CPU) ──
+/** Horizontal grouped bars: groups = [{ label, bars: [{ name, v, color }] }], values in %. */
+function hbars(groups, unit = '%') {
+  const all = groups.flatMap((g) => g.bars.map((b) => b.v)).filter((v) => isFinite(v)); if (!all.length) return '<p class="m">No data yet.</p>';
+  const lo = Math.min(0, ...all), hi = Math.max(0, ...all), W = 640, L = 130, R = 62, bh = 13, gap = 10, nb = groups[0].bars.length;
+  const NL = lo < 0 ? 52 : 0; // room for the value labels of negative bars, so they never cover the names
+  const H = groups.length * (nb * bh + gap) + 10, X = (v) => L + NL + ((v - lo) / ((hi - lo) || 1)) * (W - L - NL - R);
+  let g = `<line x1="${X(0)}" x2="${X(0)}" y1="0" y2="${H}" stroke="var(--line)"/>`, y = 4;
+  for (const gr of groups) {
+    g += `<text x="${L - 8}" y="${y + (nb * bh) / 2 + 4}" font-size="13" text-anchor="end" fill="var(--ink)">${esc(gr.label)}</text>`;
+    for (const b of gr.bars) { if (isFinite(b.v)) { const x0 = Math.min(X(0), X(b.v)), w = Math.max(1, Math.abs(X(b.v) - X(0))); g += `<rect x="${x0}" y="${y}" width="${w}" height="${bh - 2}" rx="2" fill="${b.color}"/><text x="${X(b.v) + (b.v >= 0 ? 4 : -4)}" y="${y + bh - 3}" font-size="10" text-anchor="${b.v >= 0 ? 'start' : 'end'}" fill="var(--muted)">${b.v >= 0 && unit === '%' ? '+' : ''}${b.v.toFixed(1)}${unit}</text>`; } y += bh; }
+    y += gap;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+}
+/** Lines over time: series = [{ name, color, pts: [[label, value], …] }] sharing the same x labels. */
+function lines(series, unit = '%') {
+  const pts = series.flatMap((s) => s.pts.map((p) => p[1])).filter((v) => isFinite(v)); if (!pts.length) return '<p class="m">No data yet.</p>';
+  const n = Math.max(...series.map((s) => s.pts.length)); if (n < 2) return '<p class="m">The chart starts after two trading days.</p>';
+  const lo = Math.min(0, ...pts), hi = Math.max(0, ...pts), W = 640, H = 200, P = 30, X = (i) => P + (i / (n - 1)) * (W - P - 10), Y = (v) => 8 + (1 - (v - lo) / ((hi - lo) || 1)) * (H - 28);
+  let g = `<line x1="${P}" x2="${W - 10}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--line)"/><text x="0" y="${Y(hi) + 4}" font-size="10" fill="var(--muted)">${hi.toFixed(1)}${unit}</text><text x="0" y="${Y(lo) + 4}" font-size="10" fill="var(--muted)">${lo.toFixed(1)}${unit}</text>`;
+  const first = series[0].pts[0], last = series[0].pts[series[0].pts.length - 1];
+  g += `<text x="${P}" y="${H - 4}" font-size="10" fill="var(--muted)">${esc(first[0])}</text><text x="${W - 10}" y="${H - 4}" font-size="10" text-anchor="end" fill="var(--muted)">${esc(last[0])}</text>`;
+  for (const s of series) g += `<path d="${s.pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('')}" fill="none" stroke="${s.color}" stroke-width="${s.w || 2}" ${s.dash ? 'stroke-dasharray="4 3"' : ''}/>`;
+  return `<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+}
+const legend = (items) => `<div class="legend">${items.map(([n, c]) => `<span><i style="background:${c}"></i>${esc(n)}</span>`).join('')}</div>`;
+
+/** Overview: the verdict in one sentence + what each approach made + whether the calls beat guessing. */
+function renderOverview() {
+  const ms = (ov.markets || []).filter((m) => m.chosen && m.train && m.train.runs);
+  let h = '<div class="card">';
+  if (!ms.length) h += '<p class="verdict">Training on the past has just started – results appear here after the first runs (a few minutes).</p>';
+  else {
+    const avg = (m, k) => m.train[k + 'Sum'] / (k === 'hold' ? (m.train.holdN || m.train.runs) : m.train.runs);
+    const holdWins = ms.filter((m) => avg(m, 'hold') > Math.max(avg(m, 'cone'), avg(m, 'brain'))).length, runs = ms.reduce((a, m) => a + m.train.runs, 0);
+    h += `<p class="verdict">${holdWins === ms.length ? `In all ${ms.length} countries, simply holding the stocks beat both trading accounts.` : `Simply holding beat both trading accounts in ${holdWins} of ${ms.length} countries.`}</p>
+      <p class="explain">Based on ${runs} practice runs on random 2-year stretches of the past (predictions made only from data available at the time). Live paper trading below shows whether that holds up from now on.</p>`;
+    h += `<b>What each approach made per 2-year run (average)</b>${hbars(ms.map((m) => ({ label: m.name.split(' (')[0], bars: [{ v: avg(m, 'cone'), color: COL.cone }, { v: avg(m, 'brain'), color: COL.brain }, { v: avg(m, 'hold'), color: COL.hold }, { v: avg(m, 'idx'), color: COL.index }] })))}
+      ${legend([['Cone account', COL.cone], ['Brain account', COL.brain], ['Just holding all 25', COL.hold], ['Index', COL.index]])}`;
+  }
+  h += '</div>';
+  const tp = (ov.markets || []).filter((m) => m.chosen && m.tp && m.tp.buyN);
+  if (tp.length) h += `<div class="card"><b>Do the Buy calls beat guessing?</b><p class="explain">If a Buy call is useful, the price should rise after it more often than it rises on an ordinary day. Bars that match mean the call adds nothing.</p>
+    ${hbars(tp.map((m) => ({ label: m.name.split(' (')[0], bars: [{ v: (m.tp.buyRight / m.tp.buyN) * 100, color: COL.cone }, { v: (m.tp.up20 / m.tp.n) * 100, color: COL.guess }] })), '%')}
+    ${legend([['Price rose after a Buy call', COL.cone], ['Price rose on any day (guessing)', 'var(--line)']])}
+    <p class="explain">The 2-week cone held the price ${Math.round((tp.reduce((a, m) => a + m.tp.in10, 0) / tp.reduce((a, m) => a + m.tp.n, 0)) * 100)}% of the time (it is meant to hold ~90%).</p></div>`;
+  h += `<div class="card"><b>What to take from this</b><p class="explain" style="margin-top:6px">Short-term predictions (cones, calls, patterns) have not beaten simply holding in any test so far. See the <b>Long-term</b> tab for what history says works: staying invested, low fees, SIPs, spreading across countries.</p></div>`;
+  $('overview').innerHTML = h;
+}
+
+/** Long-term tab: one chart per study + the plain-words summary. */
+async function renderLongterm() {
+  let rows = []; try { rows = await (await fetch('/api/longterm-data')).json(); } catch (e) { /* not yet */ }
+  if (!rows.length) { $('lt').innerHTML = '<div class="card"><p class="m">The long-term lab runs within a few minutes of starting – it downloads long price histories first.</p></div>'; return; }
+  const v = (study, what, caseLike, measure) => { const r = rows.find((x) => x.study === study && x.what === what && (!caseLike || x.period_or_case.includes(caseLike)) && x.measure === measure); return r ? +r.value : NaN; };
+  const whats = (study) => [...new Set(rows.filter((x) => x.study === study).map((x) => x.what))];
+  let h = '<div class="two">';
+  const mk = whats('missing_best_days');
+  h += `<div class="card"><b>Missing the best days</b><p class="explain">Return per year if you were out of the market on its best 0, 5, 10, 20 or 30 days.</p>${hbars(mk.map((w) => ({ label: w.split(' (')[0], bars: [['stayed_in_return_pa', COL.hold], ['missed_best_10_days_return_pa', COL.ochre || 'var(--ochre)'], ['missed_best_30_days_return_pa', COL.clay]].map(([k, c]) => ({ v: v('missing_best_days', w, null, k), color: c })) })))}${legend([['Stayed in', COL.hold], ['Missed best 10 days', 'var(--ochre)'], ['Missed best 30 days', COL.clay]])}</div>`;
+  const pk = whats('panic_selling');
+  h += `<div class="card"><b>Panic-selling after a 20% fall</b><p class="explain">Return per year: holding vs selling after a 20% fall and buying back later.</p>${hbars(pk.map((w) => ({ label: w.split(' (')[0], bars: [{ v: v('panic_selling', w, null, 'hold_return_pa'), color: COL.hold }, { v: v('panic_selling', w, 'sell price', 'return_pa'), color: 'var(--ochre)' }, { v: v('panic_selling', w, '200-day', 'return_pa'), color: COL.clay }] })))}${legend([['Held', COL.hold], ['Bought back at the sell price', 'var(--ochre)'], ['Bought back above 200-day avg', COL.clay]])}</div>`;
+  const sk = whats('sip_vs_lump');
+  h += `<div class="card"><b>10-year SIPs: typical and worst year-by-year return</b><p class="explain">For every month you could have started a 10-year SIP.</p>${hbars(sk.map((w) => ({ label: w.split(' (')[0], bars: [{ v: v('sip_vs_lump', w, '10y', 'sip_median_return_pa'), color: COL.hold }, { v: v('sip_vs_lump', w, '10y', 'sip_worst_return_pa'), color: COL.clay }] })))}${legend([['Typical', COL.hold], ['Worst start month', COL.clay]])}
+    <p class="explain">Lump sum beat spreading the money over 12 months in ${sk.map((w) => `${w.split(' (')[0]} ${Math.round(v('sip_vs_lump', w, '10y', 'lump_sum_won_pct'))}%`).join(', ')} of 10-year periods.</p></div>`;
+  const dv = whats('diversification'), rb = whats('rebalancing');
+  h += `<div class="card"><b>Spreading out: return vs worst fall (₹)</b><p class="explain">India alone vs four countries, and stocks + gold.</p>${hbars([...dv, ...rb].map((w) => ({ label: /^Equal parts/.test(w) ? `${w.split('+').length} countries` : /^100%/.test(w) ? '100% stocks' : /rebalanced yearly/.test(w) ? '70/30 gold, yearly' : /never/.test(w) ? '70/30 gold, never' : w, bars: [{ v: v(dv.includes(w) ? 'diversification' : 'rebalancing', w, null, 'return_pa'), color: COL.hold }, { v: v(dv.includes(w) ? 'diversification' : 'rebalancing', w, null, 'worst_fall_pct'), color: COL.clay }] })))}${legend([['Return per year', COL.hold], ['Worst fall', COL.clay]])}</div>`;
+  const fk = whats('fees');
+  h += `<div class="card"><b>Fees: ₹10,000 a month for 20 years</b><p class="explain">Same market path, different yearly fees (₹ lakh at the end).</p>${hbars(fk.map((w) => ({ label: w.split(' (')[0], bars: [0.1, 0.5, 1, 2].map((f, i) => ({ v: v('fees', w, '20y', `fee_${f}pct_sip_10k_month_becomes`) / 1e5, color: [COL.hold, 'var(--ochre)', COL.clay, 'var(--ink)'][i] })) })), ' L')}${legend([['0.1% fee', COL.hold], ['0.5%', 'var(--ochre)'], ['1%', COL.clay], ['2%', 'var(--ink)']])}</div>`;
+  h += '</div>';
+  let txt = ''; try { txt = await (await fetch('/api/longterm')).text(); } catch (e) { /* ignore */ }
+  h += `<details class="card"><summary>All the numbers in words (longterm_summary.txt)</summary><pre style="margin-top:10px">${esc(txt)}</pre></details>`;
+  $('lt').innerHTML = h;
+}
 function tsvTable(text, newestFirst) {
   const lines = text.trim().split('\n'); if (lines.length < 2) return '<p class="m">Nothing yet.</p>';
   const head = lines[0].split('\t'), rows = lines.slice(1).map((l) => l.split('\t')); if (newestFirst) rows.reverse();
@@ -91,13 +177,15 @@ function tsvTable(text, newestFirst) {
 let tabSeq = 0;
 async function showTab() {
   const my = ++tabSeq;
-  $('tab_markets').hidden = tab !== 'markets'; $('tab_other').hidden = tab === 'markets';
-  if (tab === 'markets') return;
-  const [file, title] = TEXT[tab]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
+  for (const t of ['overview', 'markets', 'longterm', 'records']) $('tab_' + t).hidden = tab !== t;
+  if (tab === 'overview') { if (ov) renderOverview(); return; }
+  if (tab === 'longterm') { if (!$('lt').dataset.done) { $('lt').dataset.done = 1; renderLongterm(); } return; }
+  if (tab !== 'records') return;
+  const rt = rtab, [file, title] = TEXT[rt]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
   try {
-    if (tab === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
-    else if (tab === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt. Files in archive/ are older records compressed to save space (.txt.gz – open with 7-Zip or any unzip tool).</p>`; }
-    else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += tab === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
+    if (rt === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
+    else if (rt === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt. Files in archive/ are older records compressed to save space (.txt.gz – open with 7-Zip or any unzip tool).</p>`; }
+    else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += rt === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
   } catch (e) { h += '<p class="m">Not available yet.</p>'; }
   if (my === tabSeq) $('other').innerHTML = h + '</div>'; // ignore answers for a tab that is no longer shown
 }
@@ -119,7 +207,7 @@ async function load() {
   $('b_pause').textContent = c.paused ? '▶ Resume' : '⏸ Pause'; $('b_pause').className = c.paused ? 'warn' : '';
   $('b_train').textContent = `Training: ${c.training ? 'on' : 'off'}`;
   if (!c.checkNow) $('b_check').textContent = 'Check markets now';
-  if (tab !== 'markets') showTab();
+  if (tab !== 'markets' && tab !== 'longterm') showTab();
   $('top').innerHTML = `Running since ${esc(ov.started.slice(0, 16).replace('T', ' '))} UTC · ${ov.trainingRuns} training runs · ${ov.skipped} setups learned to skip · updated ${new Date().toLocaleTimeString()}`;
   if (!$('countries').children.length) $('countries').innerHTML = ov.markets.map((m) => `<label><input type="checkbox" value="${m.id}" ${m.chosen ? 'checked' : ''}> ${esc(m.name)}</label>`).join('');
   $('markets').innerHTML = ov.markets.filter((m) => m.chosen).map((m) => {
@@ -148,6 +236,10 @@ async function loadMarket() {
     <div class="scroll"><table><tr><th></th><th>scored</th><th>cone held at day 10</th><th>Buy calls right</th><th>Sell calls right</th><th>price simply rose</th></tr>
     ${[['Live', L], ['Training (past)', T]].map(([n, x]) => `<tr><td>${n}</td><td>${x ? x.n : 0}</td><td>${x ? f(x.in10, x.n) : '–'}</td><td>${x ? `${f(x.buyRight, x.buyN)} of ${x.buyN}` : '–'}</td><td>${x ? `${f(x.sellRight, x.sellN)} of ${x.sellN}` : '–'}</td><td>${x ? f(x.up20, x.n) : '–'}</td></tr>`).join('')}
     </table></div><p class="m" style="margin:6px 0 0">A call only helps if it is right more often than "price simply rose". The cone should hold ~90% of the time.</p></div>`;
+  let eq = []; try { eq = await (await fetch('/api/equity?id=' + sel)).json(); } catch (e) { /* none yet */ }
+  h += `<div class="card"><b>Live paper accounts since they started</b><p class="explain">Return since the first day here. If the green line (just holding) stays on top, trading isn't adding anything.</p>
+    ${lines([['cone_ret_pct', COL.cone, 'Cone account'], ['brain_ret_pct', COL.brain, 'Brain account'], ['hold_all_ret_pct', COL.hold, 'Just holding all 25'], ['index_ret_pct', COL.index, 'Index']].map(([k, c, n]) => ({ name: n, color: c, dash: k === 'index_ret_pct', pts: eq.filter((r) => r[k] !== undefined && r[k] !== '').map((r) => [r.date, +r[k]]) })))}
+    ${legend([['Cone account', COL.cone], ['Brain account', COL.brain], ['Just holding all 25', COL.hold], ['Index', COL.index]])}</div>`;
   if (selStock && md.charts[selStock]) h += chartCard(selStock, md.charts[selStock]);
   h += `<div class="card"><b>Stocks</b> <span class="m">– tap one for its chart</span><div class="scroll"><table>
     <tr><th>Stock</th><th>Price</th><th>Call</th><th>Trend</th><th>2-week cone</th><th>Cone slope</th><th>Live vs cone</th><th>Cone account</th></tr>

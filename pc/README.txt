@@ -8,9 +8,12 @@ WHAT IT DOES
 - WEB PAGE (how you use it): it opens by itself in your browser when Moli starts – or go to http://localhost:8765.
     Buttons: Pause / Resume (stops trading and training), Training on/off, Check markets now,
              Download all records (every .txt in ONE file – send that to Claude).
-    Tabs:    Markets (tick the countries to trade; each market's accounts vs the index; every stock's Buy/Sell call,
-             trend and 2-week prediction cone; candlestick chart with the cone; next-open orders; latest trades),
-             Journal (live), Mistakes, Lessons, Training runs, Report, Files (download any single record file).
+    Tabs:    Overview  – the verdict in one sentence + graphs: what each approach made per country, and whether the
+                         Buy calls beat guessing
+             Markets   – choose countries; each country's accounts; live chart of cone / brain / just-hold / index;
+                         every stock's call, trend and 2-week cone; candlestick chart with the cone; trades
+             Long-term – the long-term investing lab with graphs (see below)
+             Records   – Journal, Mistakes, Lessons, Training runs, Report, Files (download any record file)
 - While a market is OPEN (it trades LIVE): every 10 minutes it gets live prices, fills waiting orders at the live
   price, SELLS a held stock at the live price the moment it drops below its cone (or takes the profit above it), and
   records where each price sits in the cone (inside / ABOVE / BELOW). Started in the middle of a session? It first
@@ -31,6 +34,13 @@ WHAT IT DOES
     3. JUST HOLD ALL 25 – the benchmark: every stock bought equally on day one and never touched. If the two trading
        accounts can't beat this, the honest answer is that the trading isn't worth it.
   It also makes a prediction for every stock (cone, call, lean, trend) and scores each one 20 sessions later.
+- LONG-TERM INVESTING LAB (once a day, longterm_summary.txt + longterm_results.txt + the Long-term tab): what real
+  history says about (1) SIP / spreading in vs a lump sum, (2) panic-selling after a 20% fall, (3) India alone vs
+  spreading across India + USA + Japan + Germany in rupees, (4) what 0.1–2% yearly fees cost over 10–20 years,
+  (5) missing the best days, (6) 70% stocks / 30% gold rebalanced yearly. Index prices without dividends.
+- SPEED: training uses several CPU threads at once (an i5 10th gen with 8 threads gets 3 training threads; the main
+  thread keeps live trading and the page responsive). MOLI_WORKERS=n to change. The graphics card isn't used – these
+  calculations are small and sequential, the kind a GPU can't speed up; the browser already uses it to draw the page.
 - ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
 
