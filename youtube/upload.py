@@ -27,7 +27,8 @@ def upload(video: Path, story) -> str:
     body = {
         "snippet": {
             "title": story.title[:100],
-            "description": f"{story.description}\n\nAn original AI-written story.\n\n#shorts #story #storytime",
+            "description": (f"{story.description}\n\nAn original animated story, written with AI.\n\n"
+                            + " ".join("#" + h.lstrip("#").replace(" ", "") for h in story.hashtags[:5])),
             "tags": story.tags[:15],
             "categoryId": "24",  # Entertainment
         },

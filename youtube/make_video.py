@@ -1,4 +1,4 @@
-"""Daily pipeline: Claude writes a story -> render a Short -> upload to YouTube.
+"""The bot: Claude researches keywords and storyboards a story -> animate it -> upload to YouTube.
 
 Usage:
   python youtube/make_video.py            # make and upload (if YouTube secrets are set)
@@ -7,7 +7,7 @@ Usage:
 
 import argparse
 import json
-from datetime import date
+from datetime import datetime, timezone
 from pathlib import Path
 
 from render import render
@@ -21,7 +21,7 @@ def main() -> None:
     parser.add_argument("--out", default="output")
     args = parser.parse_args()
 
-    out_dir = Path(args.out) / date.today().isoformat()
+    out_dir = Path(args.out) / datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M")
     story = write_story()
     print(f"Story: {story.title}")
     out_dir.mkdir(parents=True, exist_ok=True)

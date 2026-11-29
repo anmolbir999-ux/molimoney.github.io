@@ -1,17 +1,20 @@
-# Automatic story Shorts
+# YouTube Shorts bot: animated stick-figure stories
 
-Every day, GitHub Actions runs `.github/workflows/youtube-short.yml`, which:
+GitHub Actions runs `.github/workflows/youtube-short.yml` **4 times a day**. Each run:
 
-1. **Writes a story.** Claude writes an original story of about 60 seconds, with a hook and a twist. It reads `history.json` so it doesn't repeat a premise.
-2. **Records a voiceover** with free Microsoft Edge neural voices (`edge-tts`).
-3. **Renders a 1080×1920 Short** with ffmpeg: a moving colour background and big captions that highlight each word as it is spoken.
-4. **Uploads it to YouTube**, marked as AI-generated (`containsSyntheticMedia`), and keeps the MP4 as a workflow download for 14 days.
+1. **Researches keywords.** Claude uses web search to find what people are searching for in that story genre right now.
+2. **Writes and storyboards a story.** Claude writes an original story of about 60 seconds, split into 10–16 scenes. Each scene lists the setting, the stick figures (their action, expression, hat, prop and speech bubble), the objects and the camera move. Claude also writes an SEO title, description, tags and hashtags, and an on-screen hook line. It reads `history.json` so it never repeats a premise.
+3. **Voices each scene** with free Microsoft Edge neural voices (`edge-tts`), so the animation cuts exactly when the narration moves on.
+4. **Animates it** (`animate.py`, Cairo). The look is "2.5D": heads shaded like spheres, limbs shaded like tubes, soft shadows and a perspective floor. It adds parallax camera moves (zoom, pan, shake), pop-in animation, scene-cut flashes, a top progress bar, and a big hook line for the first 2.5 seconds. Captions highlight each word as it is spoken.
+5. **Uploads to YouTube** with the SEO metadata, marked as AI-generated (`containsSyntheticMedia`). The MP4 is also kept as a workflow download for 14 days.
+
+Retention tricks built in: a hook within the first 3 seconds, a new scene every 3–5 seconds, open loops, a twist at the end, and a last line that loops back to the first.
 
 ## One-time setup
 
 ### 1. Claude API key
 Create a key at https://console.anthropic.com. Then go to GitHub → repo **Settings → Secrets and variables → Actions → New repository secret** and add it as `ANTHROPIC_API_KEY`.
-Each story costs about one or two US cents.
+Each video costs a few US cents in Claude usage (keyword research plus the story).
 
 ### 2. YouTube upload access
 1. Go to https://console.cloud.google.com and create a project. Enable **YouTube Data API v3**.
@@ -28,17 +31,19 @@ Each story costs about one or two US cents.
 > https://support.google.com/youtube/contact/yt_api_form. Until it passes, the videos still upload, but they stay private.
 
 ### 3. Run it
-Go to **Actions → Daily YouTube Short → Run workflow**. Untick "Upload" if you only want to download and check the video first.
-After that, it runs by itself every day at 12:37 UTC. To change the time, edit `cron` in the workflow file.
+Go to **Actions → YouTube Shorts bot → Run workflow**. Untick "Upload" if you only want to download and check the video first.
+After that, it runs by itself 4 times a day. To change the times or the number of runs, edit the `cron` lines in the workflow file.
+YouTube's free API quota allows about 6 uploads a day, so don't go above 6 runs.
 
 ## Options
-- **Your own background footage:** put `.mp4` clips in `youtube/backgrounds/`, such as your own gameplay recordings. A random clip is used each day in place of the colour gradient.
+- **Background music:** put royalty-free `.mp3` files you have the rights to in `youtube/music/`. A random one is mixed in quietly under the voice.
+- **Look and feel:** settings, objects, actions and expressions are all drawn in `animate.py`. Change `STAGE_ZOOM` to make the characters bigger or smaller.
 - **Privacy:** set a repository *variable* named `YT_PRIVACY` to `private` or `unlisted` (the default is `public`).
 - **Genres:** edit `GENRES` in `story.py`.
 
 ## Run locally
 ```
-pip install -r youtube/requirements.txt   # also needs ffmpeg
+pip install -r youtube/requirements.txt   # also needs ffmpeg and libcairo2-dev
 cd youtube && ANTHROPIC_API_KEY=... python make_video.py --no-upload
 ```
 

@@ -1,8 +1,13 @@
-name: Daily YouTube Short
+name: YouTube Shorts bot
 
+# 4 animated Shorts a day, spread out so each one gets its own audience window.
+# Times are UTC; in India time they are 4:07 AM, 10:07 AM, 4:07 PM and 10:07 PM.
 on:
   schedule:
-    - cron: "37 12 * * *"   # every day at 12:37 UTC (6:07 PM IST)
+    - cron: "37 22 * * *"
+    - cron: "37 4 * * *"
+    - cron: "37 10 * * *"
+    - cron: "37 16 * * *"
   workflow_dispatch:
     inputs:
       upload:
@@ -11,7 +16,7 @@ on:
         default: true
 
 permissions:
-  contents: write   # to save youtube/history.json so stories don't repeat
+  contents: write   # to save youtube/history.json so stories never repeat
 
 concurrency:
   group: youtube-short
@@ -20,7 +25,7 @@ concurrency:
 jobs:
   short:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -28,13 +33,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install ffmpeg and fonts
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - name: Install ffmpeg, Cairo and fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core libcairo2-dev pkg-config
 
       - name: Install Python packages
         run: pip install -r youtube/requirements.txt
 
-      - name: Write story, render and upload
+      - name: Research, write, animate and upload
         working-directory: youtube
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -54,7 +59,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: short-${{ github.run_number }}
-          path: youtube/output/
+          path: |
+            youtube/output/**/short.mp4
+            youtube/output/**/story.json
+            youtube/output/**/upload.json
           retention-days: 14
 
       - name: Save story history
@@ -62,4 +70,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git add youtube/history.json
-          git diff --cached --quiet || (git commit -m "Story history: add today's short" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "Story history: add new short"
+            git pull --rebase origin "${GITHUB_REF_NAME}" && git push
+          fi
