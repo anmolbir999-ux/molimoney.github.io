@@ -16,9 +16,11 @@ const E = require('../app/web/engine.js');
 const ALL_MARKETS = require('./markets.js');
 // which countries to trade: chosen in the web page (moli-data/settings.json), or MOLI_MARKETS=india,usa,… ; default all
 const settingsFile = () => path.join(process.env.MOLI_DATA || path.join(__dirname, '..', 'moli-data'), 'settings.json');
+const readSettings = () => { try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch (e) { return {}; } };
+function writeSettings(patch) { const j = { ...readSettings(), ...patch }; fs.mkdirSync(path.dirname(settingsFile()), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(j, null, 1)); return j; }
 function chosenIds() {
   if (process.env.MOLI_MARKETS) return process.env.MOLI_MARKETS.split(',');
-  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); if (Array.isArray(j.markets) && j.markets.length) return j.markets; } catch (e) { /* default */ }
+  const j = readSettings(); if (Array.isArray(j.markets) && j.markets.length) return j.markets;
   return ALL_MARKETS.map((m) => m.id);
 }
 const MARKETS = []; // refreshed before every pass from the settings
@@ -60,6 +62,7 @@ const nowIso = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 function journal(msg) { const line = `[${nowIso()} UTC] ${msg}`; console.log(line); fs.appendFileSync(path.join(DATA, FILES.journal[0]), line + '\n'); }
 function oops(where, e) { rec('errors', [nowIso(), where, e && e.message ? e.message : String(e)]); console.error(`! ${where}: ${e && e.message}`); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const breathe = () => new Promise((r) => setImmediate(r)); // let the web page answer during long calculations
 const pct = (x) => (x == null || !Number.isFinite(x) ? 'n/a' : `${x >= 0 ? '+' : ''}${x.toFixed(2)}%`);
 
 // ------------------------------------------------------------------ state (JSON, written atomically)
@@ -227,6 +230,7 @@ async function dailyCycle(m) {
   // 2) predictions for every stock at this close
   const preds = {};
   for (const s of syms) {
+    await breathe();
     try {
       const P = E.predict(data[s].bars, { nifty: idx.bars }); if (!P) continue; preds[s] = P;
       if (S.preds.some((x) => x.sym === s && x.d === P.asOf)) continue;
@@ -246,6 +250,7 @@ async function dailyCycle(m) {
   if (!S.cone) { S.cone = newCone(syms.length); S.cone.lastDate = last; S.cone.start = last; }
   const days = idx.bars.d.filter((d) => d > S.cone.lastDate && d <= last);
   for (const d of days) {
+    await breathe();
     for (const s of syms) {
       const b = data[s].bars, i = b.d.indexOf(d); if (i < 0) continue;
       let P = d === last ? preds[s] : null;
@@ -335,6 +340,7 @@ let trainTurn = 0;
 async function trainingJob() {
   if (!MARKETS.length) return false;
   const m = MARKETS[trainTurn++ % MARKETS.length], t0 = Date.now();
+  ctl.busy = `Training on ${m.name}'s past`;
   let idx = await history(m.index); const data = {};
   for (const s of m.stocks) { try { const d = await history(s); if (d.bars.d.length > 800) data[s] = d; } catch (e) { /* skip */ } }
   const syms = Object.keys(data); if (syms.length < 3) return false;
@@ -358,7 +364,7 @@ async function trainingJob() {
   // (2) the cone account on the same window, session by session, with predictions made only from data up to each day
   const C = newCone(syms.length); C.lastDate = a; const ct = [];
   for (let j = ai + 1; j < D.indexOf(z); j++) {
-    const d = D[j];
+    const d = D[j]; await breathe(); if (stopping || ctl.paused) break;
     for (const s of syms) {
       const b = data[s].bars, i = b.d.indexOf(d); if (i < 0) continue;
       let P = null; try { P = E.predictAt(b, idx.bars, d, { noTrend: true }); } catch (e) { P = null; }
@@ -428,7 +434,7 @@ function startServer() {
       if (u.pathname === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8'), 'text/html');
       if (u.pathname === '/api/overview') {
         const chosen = new Set(MARKETS.map((m) => m.id));
-        return send(res, 200, { started: stats.started, now: new Date().toISOString(), trainingRuns: stats.training.runs, skipped: Object.keys(learn.blocked).length,
+        return send(res, 200, { started: stats.started, now: new Date().toISOString(), trainingRuns: stats.training.runs, skipped: Object.keys(learn.blocked).length, ctl, dataDir: DATA,
           markets: ALL_MARKETS.map((m) => { const x = chosen.has(m.id) ? slim(m) : null; return { id: m.id, name: m.name, ccy: m.ccy, chosen: chosen.has(m.id), stocks: m.stocks.length, status: statusCache[m.id] || null, summary: x && x.summary, pending: x ? Object.entries(x.pending).map(([k, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${k}`) : [], holding: x ? Object.keys(x.pos) : [] }; }) });
       }
       if (u.pathname === '/api/market') {
@@ -438,11 +444,44 @@ function startServer() {
           trades: tail('trades.txt', 40, (l) => l.split('\t')[1] === m.id), lessons: tail('lessons.txt', 20, (l) => l.split('\t')[1] === m.id), stats: { live: stats.preds[m.id] || null, training: stats.tpreds[m.id] || null, runs: stats.training[m.id] || null } });
       }
       if (u.pathname === '/api/report') return send(res, 200, report(), 'text/plain');
+      const txtFiles = () => fs.readdirSync(DATA).filter((f) => f.endsWith('.txt')).sort();
+      if (u.pathname === '/api/files') return send(res, 200, txtFiles().map((f) => { const st = fs.statSync(path.join(DATA, f)); return { name: f, kb: Math.round(st.size / 1024), modified: st.mtime.toISOString() }; }));
+      if (u.pathname === '/api/text' || u.pathname === '/api/file') {
+        const name = u.searchParams.get('name'); if (!txtFiles().includes(name)) return send(res, 404, { error: 'no such file' });
+        if (u.pathname === '/api/file') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` }); return fs.createReadStream(path.join(DATA, name)).pipe(res); }
+        const n = Math.min(2000, +(u.searchParams.get('n') || 200)), lines = fs.readFileSync(path.join(DATA, name), 'utf8').trimEnd().split('\n');
+        const head = FILES[Object.keys(FILES).find((k) => FILES[k][0] === name)]; // tab-separated files keep their header line
+        return send(res, 200, (head && head[1] ? [lines[0], ...lines.slice(Math.max(1, lines.length - n))] : lines.slice(-n)).join('\n'), 'text/plain');
+      }
+      if (u.pathname === '/api/bundle') { // every record in ONE .txt file (each file capped to its last 30,000 lines)
+        const day = new Date().toISOString().slice(0, 10);
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="moli-records-${day}.txt"` });
+        res.write(`MOLI PC TRAINER – ALL RECORDS – ${nowIso()} UTC\nEach section is one file from the moli-data folder (tab-separated). Send this to Claude for analysis.\n\n`);
+        for (const f of ['report.txt', ...txtFiles().filter((x) => x !== 'report.txt')]) {
+          const lines = fs.readFileSync(path.join(DATA, f), 'utf8').trimEnd().split('\n'), cut = lines.length > 30001;
+          res.write(`\n===== ${f} (${lines.length} lines${cut ? ', last 30,000 shown' : ''}) =====\n`);
+          res.write((cut ? [lines[0], ...lines.slice(-30000)] : lines).join('\n') + '\n');
+        }
+        return res.end();
+      }
+      if (u.pathname === '/api/control' && req.method === 'POST') {
+        let body = ''; req.on('data', (c) => { body += c; if (body.length > 1e4) req.destroy(); });
+        req.on('end', () => { try { const a = JSON.parse(body).action;
+          if (a === 'pause') { ctl.paused = true; writeSettings({ paused: true }); journal('Paused from the web page – no trading or training until resumed.'); }
+          else if (a === 'resume') { ctl.paused = false; ctl.busy = 'Resuming…'; writeSettings({ paused: false }); journal('Resumed from the web page.'); }
+          else if (a === 'train-off') { ctl.training = false; writeSettings({ training: false }); journal('Training on the past switched off from the web page.'); }
+          else if (a === 'train-on') { ctl.training = true; writeSettings({ training: true }); journal('Training on the past switched on from the web page.'); }
+          else if (a === 'check') { ctl.checkNow = true; journal('Market check requested from the web page.'); }
+          else return send(res, 400, { error: 'unknown action' });
+          send(res, 200, { ok: true, ctl });
+        } catch (e) { send(res, 400, { error: e.message }); } });
+        return;
+      }
       if (u.pathname === '/api/settings' && req.method === 'POST') {
         let body = ''; req.on('data', (c) => { body += c; if (body.length > 1e5) req.destroy(); });
         req.on('end', () => { try { const j = JSON.parse(body), ids = (j.markets || []).filter((id) => ALL_MARKETS.some((m) => m.id === id));
           if (!ids.length) return send(res, 400, { error: 'pick at least one country' });
-          fs.writeFileSync(settingsFile(), JSON.stringify({ markets: ids }, null, 1)); refreshMarkets(); journal(`Countries chosen in the web page: ${ids.join(', ')}`); send(res, 200, { ok: true, markets: ids });
+          writeSettings({ markets: ids }); refreshMarkets(); journal(`Countries chosen in the web page: ${ids.join(', ')}`); send(res, 200, { ok: true, markets: ids });
         } catch (e) { send(res, 400, { error: e.message }); } });
         return;
       }
@@ -450,16 +489,25 @@ function startServer() {
     } catch (e) { oops('web', e); send(res, 500, { error: e.message }); }
   });
   srv.on('error', (e) => oops('web server', e));
-  srv.listen(port, '127.0.0.1', () => journal(`Web page: open http://localhost:${port} in your browser`));
+  srv.listen(port, '127.0.0.1', () => {
+    journal(`Web page: http://localhost:${port} (opening it in your browser)`);
+    if (process.env.MOLI_NO_BROWSER) return;
+    const url = `http://localhost:${port}`, cp = require('child_process');
+    const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+    cp.exec(cmd, () => { /* no browser available – the address is in the journal */ });
+  });
 }
 
 // ------------------------------------------------------------------ main loop
 let stopping = false;
+const ctl = { paused: !!readSettings().paused, training: readSettings().training !== false, checkNow: false, busy: 'starting', nextCheck: null };
+async function nap(ms) { const end = Date.now() + ms; while (Date.now() < end && !stopping && !ctl.checkNow) await sleep(1000); }
 process.on('SIGINT', () => { if (stopping) process.exit(0); stopping = true; journal('Stopping after the current step (Ctrl+C again to quit now)…'); });
 async function pass() {
   refreshMarkets();
   for (const m of [...MARKETS]) {
-    if (stopping) return;
+    if (stopping || ctl.paused) return;
+    ctl.busy = `Checking ${m.name}`;
     if (!MARKETS.includes(m)) continue; // unticked in the web page meanwhile
     try {
       const st = await marketStatus(m), S = marketState(m);
@@ -476,11 +524,18 @@ async function main() {
   if (cmd !== 'once') startServer();
   let lastReport = 0;
   do {
-    const until = Date.now() + LOOP_MIN * 60e3;
-    await pass();
+    const until = Date.now() + LOOP_MIN * 60e3; ctl.checkNow = false; ctl.nextCheck = new Date(until).toISOString();
+    if (!ctl.paused) await pass();
     if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } }
-    // spare time until the next market check → train on the past
-    do { if (stopping) break; let ran = false; try { ran = await trainingJob(); } catch (e) { oops('training', e); } if (!ran) await sleep(20000); } while (cmd !== 'once' && Date.now() < until);
+    // spare time until the next market check → train on the past (Pause / Training off / Check now from the web page)
+    do {
+      if (stopping || ctl.checkNow) break;
+      if (ctl.paused) { ctl.busy = 'Paused'; await nap(3000); continue; }
+      if (!ctl.training) { ctl.busy = 'Waiting for the next market check (training off)'; await nap(5000); continue; }
+      ctl.busy = 'Training on the past'; let ran = false;
+      try { ran = await trainingJob(); } catch (e) { oops('training', e); }
+      if (!ran) { ctl.busy = 'Waiting'; await nap(20000); }
+    } while (cmd !== 'once' && Date.now() < until);
     if (cmd === 'once') { report(); break; }
   } while (!stopping);
   saveShared(); journal('Stopped.');
