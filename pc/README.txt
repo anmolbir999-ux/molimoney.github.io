@@ -27,8 +27,9 @@ WHAT IT DOES
     2. CONE account – trades the graph prediction cone + the Buy/Sell call:
          BUY  at the next open when the call is Buy (4–5 of 5 checks), the 2-week cone points up and the stock is
               NOT in a downtrend – unless that kind of setup has been learned to lose.
-         SELL when the price closes below the cone's lower edge (prediction failed), above its upper edge
-              (take the profit), when the trend turns down, or after 40 sessions.
+         SELL when the price rises above the cone's upper edge (take the profit), when the trend turns down, or
+              after 40 sessions. (No stop-loss at the cone's lower edge any more: in your live records 12 of 16 trades
+              were sold after one day because the day-1 cone is narrow; without that stop it did slightly better in tests.)
          (Changed after checking your records: selling on a Sell call lost −3.9% on average and holding up to 40
           sessions did best in tests – but NO version beat simply holding the same stocks, see below.)
     3. JUST HOLD ALL 25 – the benchmark: every stock bought equally on day one and never touched. If the two trading

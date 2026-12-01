@@ -42,7 +42,11 @@ const CONE_DAYS = 10;                 // cone horizon (sessions)
  *   HONEST NOTE: every variant stayed far behind simply holding the same stocks (+31.6% a window) – the
  *   "hold" benchmark is recorded everywhere so this stays visible.
  */
-const RULES = { sellOnSellCall: false, sellBelowCone: true, sellAboveCone: true, holdMax: 40, coneZ: 1.8 };
+// 2026-12-01, from the user's live records: 12 of 16 live trades were sold after ONE day for "fell below cone" (the day-1
+// cone is narrow, so ordinary noise trips it; in training 48% of these exits came within 2 sessions, avg −4.4%). Test on
+// 12 more windows: no cone stop-loss +15.4%/window vs +14.6% (grace periods / a wider stop: no better). Within noise, but
+// not worse and it ends the day-1 churn – so the cone is now used to take profit, not as a stop. Holding: +38.5%.
+const RULES = { sellOnSellCall: false, sellBelowCone: false, sellAboveCone: true, holdMax: 40, coneZ: 1.8 };
 const HOLD_MAX = RULES.holdMax;
 for (const d of [DATA, STATE, CACHE]) fs.mkdirSync(d, { recursive: true });
 
@@ -424,7 +428,7 @@ async function intraday(m, st) {
   // 2) live exits: a held stock that leaves today's part of its cone is sold now, at the live price
   for (const [s, H] of Object.entries(S.cone.pos)) {
     const p = live[s], k = H.k + 1; if (!p || k > CONE_DAYS || S.cone.pending[s]) continue;
-    const why = p < H.info.lo[k] ? 'fell below cone (live)' : p > H.info.hi[k] ? 'above cone – took profit (live)' : null;
+    const why = RULES.sellBelowCone && p < H.info.lo[k] ? 'fell below cone (live)' : RULES.sellAboveCone && p > H.info.hi[k] ? 'above cone – took profit (live)' : null;
     if (!why) continue;
     const t = coneSell(S.cone, s, p, today, why, 'live price'); if (t) { t.k = k; logCone(m.id, t, 'live'); filled.push(`cone sell ${s} (${why}) ${pct(t.ret)}`); }
   }

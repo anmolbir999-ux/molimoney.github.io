@@ -1,4 +1,6 @@
 // Compare cone-account rule variants (run: node pc/experiments/cone-rules.js india usa germany japan; W=windows, NS=stocks).
+// Result 2026-12-01 (12 windows): no cone stop-loss +15.4%/window, current +14.6%, grace 3/5 days ≈14.2%, stop at day-10
+// low +13.0%; simply holding +38.5%. → cone lower edge no longer used as a stop.
 // Result 2026-11-29 (16 windows): every variant far behind simply holding the same stocks; no Sell-call exit + 40-session
 // hold was least bad (+6.7%/window vs +3.7% old rules vs +31.6% holding). Cone z=1.8 held 89.7% at session 10 (1.64: 86.9%).
 // Compare cone-account rule variants on the same pre-computed predictions (no look-ahead: predictAt each session).
@@ -18,13 +20,12 @@ async function hist(sym) {
 }
 let seed = 11; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 const VARIANTS = {
-  A_current: { sellExit: 1, belowExit: 1, aboveExit: 1, hold: 20, z: 1.64 },
-  B_noSellExit: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 20, z: 1.64 },
-  C_noSell_noBelow: { sellExit: 0, belowExit: 0, aboveExit: 1, hold: 20, z: 1.64 },
-  D_noSell_wide: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 20, z: 1.8 },
-  E_noSell_hold40: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 40, z: 1.64 },
-  F_noSell_leanNotDown: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 20, z: 1.64, leanNotDown: 1 },
-  G_noSell_noAbove: { sellExit: 0, belowExit: 1, aboveExit: 0, hold: 20, z: 1.64 },
+  now_rules: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 40, z: 1.8 },
+  grace3: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 40, z: 1.8, grace: 3 },
+  grace5: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 40, z: 1.8, grace: 5 },
+  stop_at_day10_low: { sellExit: 0, belowExit: 1, aboveExit: 1, hold: 40, z: 1.8, fixedStop: 1 },
+  no_cone_stop: { sellExit: 0, belowExit: 0, aboveExit: 1, hold: 40, z: 1.8 },
+  no_stop_no_tp: { sellExit: 0, belowExit: 0, aboveExit: 0, hold: 40, z: 1.8 },
 };
 const COST = 0.10, SLIP = 0.05;
 function simulate(V, preds, bars, syms, j0, j1, D) {
@@ -40,7 +41,8 @@ function simulate(V, preds, bars, syms, j0, j1, D) {
       const P = preds[s][j]; const H = pos[s];
       if (H) {
         H.k++; const c = b.c[i], k = H.k; let why = null;
-        if (V.belowExit && k <= 10 && c < H.info.lo[k]) why = 'below';
+        if (V.belowExit && V.fixedStop && c < H.info.lo[10]) why = 'below';
+        else if (V.belowExit && !V.fixedStop && k <= 10 && k > (V.grace || 0) && c < H.info.lo[k]) why = 'below';
         else if (V.aboveExit && k <= 10 && c > H.info.hi[k]) why = 'above';
         else if (V.sellExit && P && P.call === 'sell') why = 'sell';
         else if (P && P.trend === 'down') why = 'trend';
