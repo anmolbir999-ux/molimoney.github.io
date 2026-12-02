@@ -119,10 +119,29 @@ const pct = (x) => (x == null || !Number.isFinite(x) ? 'n/a' : `${x >= 0 ? '+' :
 
 // ------------------------------------------------------------------ state (JSON, written atomically)
 // Saved memory is gzip-compressed (name.json.gz, ~8× smaller). Old uncompressed files are read once and replaced.
+const BACKUP = path.join(DATA, 'backup');
 function load(name, dflt) {
-  const p = path.join(STATE, name);
+  const p = path.join(STATE, name), had = fs.existsSync(p + '.gz') || fs.existsSync(p);
   try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(p + '.gz')).toString('utf8')); } catch (e) { /* try the old format */ }
-  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return dflt; }
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { /* damaged or new */ }
+  if (had) { // the file exists but cannot be read: recover from the newest daily backup instead of starting from zero
+    for (const day of (fs.existsSync(BACKUP) ? fs.readdirSync(BACKUP) : []).sort().reverse()) {
+      try { const v = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(BACKUP, day, name + '.gz'))).toString('utf8'));
+        fs.appendFileSync(path.join(DATA, 'errors.txt'), `${new Date().toISOString().replace('T', ' ').slice(0, 19)}\trecovery\t${name} was damaged – restored the backup from ${day}\n`);
+        return v; } catch (e) { /* try an older one */ }
+    }
+  }
+  return dflt;
+}
+/** Once a day: copy the state folder (small, compressed) to backup/<date>/ and keep the last 7 days. */
+function backupState() {
+  const day = new Date().toISOString().slice(0, 10), dir = path.join(BACKUP, day);
+  if (fs.existsSync(dir)) return false;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(STATE)) if (f.endsWith('.gz')) fs.copyFileSync(path.join(STATE, f), path.join(dir, f));
+  const days = fs.readdirSync(BACKUP).sort();
+  for (const old of days.slice(0, Math.max(0, days.length - 7))) fs.rmSync(path.join(BACKUP, old), { recursive: true, force: true });
+  return true;
 }
 function save(name, obj) {
   const p = path.join(STATE, name);
@@ -139,7 +158,7 @@ async function yahoo(sym, query) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const wait = lastReq + 350 - Date.now(); if (wait > 0) await sleep(wait); lastReq = Date.now();
     try {
-      const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?${query}`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?${query}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(30000) }); // never hang a market check
       if (r.status === 429) { await sleep(60000 * (attempt + 1)); continue; }
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json(), x = j.chart && j.chart.result && j.chart.result[0];
@@ -166,7 +185,32 @@ function toBars(x) {
   Object.values(ev.splits || {}).forEach((v) => splits.push({ ts: v.date, ratio: v.numerator / v.denominator }));
   return { bars: b, divs, splits };
 }
-async function daily(sym, range = '5y') { return toBars(await yahoo(sym, `range=${range}&interval=1d&events=div%2Csplit`)); }
+/**
+ * Last 5 years of daily bars, updated INCREMENTALLY: the full 5 years are downloaded only every 30 days or when a new
+ * dividend/split changes the adjusted prices; otherwise just the last month is fetched and merged into the local copy
+ * (moli-data/daily/). ~50× less data per daily cycle. Overlapping days take Yahoo's newest values (late corrections).
+ */
+const DAILY = path.join(DATA, 'daily'); fs.mkdirSync(DAILY, { recursive: true });
+async function daily(sym) {
+  const f = path.join(DAILY, sym.replace(/[^A-Za-z0-9.^-]/g, '_') + '.json.gz');
+  const full = async () => { const d = toBars(await yahoo(sym, 'range=5y&interval=1d&events=div%2Csplit')); d.fullAt = Date.now(); fs.writeFileSync(f, zlib.gzipSync(JSON.stringify(d))); return d; };
+  let old = null; try { old = JSON.parse(zlib.gunzipSync(fs.readFileSync(f)).toString('utf8')); } catch (e) { return full(); }
+  if (!old.fullAt || Date.now() - old.fullAt > 30 * 864e5 || !old.bars.d.length) return full();
+  const nw = toBars(await yahoo(sym, 'range=1mo&interval=1d&events=div%2Csplit'));
+  if (!nw.bars.d.length) return old;
+  const B = old.bars, N = nw.bars, i0 = B.d.indexOf(N.d[0]);
+  // a new dividend or split re-scales every older adjusted price → the old copy is stale, download everything again
+  const newEvent = Object.keys(nw.divs).some((d) => !(d in (old.divs || {}))) || nw.splits.some((x) => !(old.splits || []).some((y) => y.ts === x.ts));
+  const k = B.d.indexOf(N.d[N.d.length > 1 ? N.d.length - 2 : 0]); // an overlapping day: same adjustment factor?
+  const drift = k >= 0 ? Math.abs((N.ac[N.d.length > 1 ? N.d.length - 2 : 0] / N.c[N.d.length > 1 ? N.d.length - 2 : 0]) / (B.ac[k] / B.c[k]) - 1) : 1;
+  if (newEvent || i0 < 0 || drift > 1e-3) return full();
+  for (const key of Object.keys(B)) B[key] = B[key].slice(0, i0).concat(N[key]); // keep history, replace the overlap
+  const cut = new Date(Date.now() - 5.1 * 365 * 864e5).toISOString().slice(0, 10), j = B.d.findIndex((d) => d >= cut);
+  if (j > 0) for (const key of Object.keys(B)) B[key] = B[key].slice(j);
+  old.divs = { ...old.divs, ...nw.divs }; old.splits = old.splits || [];
+  fs.writeFileSync(f, zlib.gzipSync(JSON.stringify(old)));
+  return old;
+}
 /** Long history for training, cached on disk and refreshed weekly. */
 const sig = (v) => (v ? +v.toPrecision(6) : v); // 6 significant digits is plenty for daily prices
 async function history(sym) {
@@ -174,7 +218,9 @@ async function history(sym) {
   try { fs.unlinkSync(base + '.json'); } catch (e) { /* old uncompressed cache */ }
   try { const st = fs.statSync(f); if (Date.now() - st.mtimeMs < 7 * 864e5) return JSON.parse(zlib.gunzipSync(fs.readFileSync(f)).toString('utf8')); } catch (e) { /* refresh */ }
   // (range=max returns MONTHLY bars on Yahoo, so ask for an explicit daily date range instead)
-  const d = toBars(await yahoo(sym, `period1=0&period2=${Math.floor(Date.now() / 1000)}&interval=1d&events=div%2Csplit`));
+  let d;
+  try { d = toBars(await yahoo(sym, `period1=0&period2=${Math.floor(Date.now() / 1000)}&interval=1d&events=div%2Csplit`)); }
+  catch (e) { try { return JSON.parse(zlib.gunzipSync(fs.readFileSync(f)).toString('utf8')); } catch (x) { throw e; } } // Yahoo down: use the older copy
   const b = d.bars, gap = b.d.length > 50 ? (Date.parse(b.d[b.d.length - 1]) - Date.parse(b.d[0])) / 864e5 / b.d.length : 99;
   if (gap > 4) throw new Error(`${sym}: history is not daily`);
   for (const k of ['o', 'h', 'l', 'c', 'ac']) b[k] = b[k].map(sig);
@@ -621,19 +667,36 @@ let labText = null;
  * the lab only writes reports. One lab script at a time. */
 const LAB_JOBS = [{ script: 'intelligence.py', key: 'intelAt', every: 864e5, label: 'Machine-learning lab', file: 'intelligence_report.txt', tab: 'Intelligence' },
   { script: 'learning.py', key: 'learnAt', every: 7 * 864e5, label: 'Learning cycle', file: 'learning_report.txt', tab: 'Learning' }];
-function runLabJobs() {
-  const py = path.join(__dirname, 'lab', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  if (ctl.labRunning || !fs.existsSync(py)) return;
-  const P = PROFILES[PROFILE]; governor();
-  if (gov.other >= P.labIdleBelow || (gov.freeGb != null && gov.freeGb < P.minFreeGb + 1)) return; // heavy research only when the PC is idle enough
-  const J = LAB_JOBS.find((j) => !stats[j.key] || Date.now() - Date.parse(stats[j.key]) > j.every); if (!J) return;
-  stats[J.key] = new Date().toISOString(); saveShared(); ctl.labRunning = J.script;
-  const th = process.env.MOLI_LAB_THREADS || String(P.labThreads);
-  const cp = require('child_process').spawn(py, [path.join(__dirname, 'lab', J.script)], { cwd: path.join(__dirname, 'lab'), stdio: 'ignore', windowsHide: true,
-    env: { ...process.env, MOLI_DATA: DATA, MOLI_LAB_THREADS: th, OMP_NUM_THREADS: th } });
+const GPU_JOB = { script: 'gpu_worker.py', key: 'gpuAt', every: 6 * 3600e3, label: 'GPU research', file: 'gpu_report.txt', tab: 'GPU research' };
+const labPy = () => path.join(__dirname, 'lab', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+function readLab(f) { try { return JSON.parse(fs.readFileSync(path.join(DATA, 'lab', f), 'utf8')); } catch (e) { return null; } }
+/** Why the graphics card is (not) being used – shown on the System tab, in plain words. */
+function gpuStatus() {
+  const chk = readLab('gpu_check.json'), comp = readLab('compute.json'), g = require('./monitor.js').gpuInfo();
+  if (!fs.existsSync(labPy())) return { used: false, why: g ? `Your ${g.name} is idle: the trading program itself runs on the CPU. Double-click pc\\lab\\setup_lab.bat once (answer Y to PyTorch) and the GPU gets work every 6 hours.` : 'No NVIDIA GPU found, and the research lab is not installed.' };
+  if (chk && !(chk.nvidia || {}).found) return { used: false, why: `The lab cannot see an NVIDIA GPU: ${(chk.nvidia || {}).why || '?'}. Install the latest driver from nvidia.com, then run setup_lab.bat again.` };
+  if (!(chk && chk.torch && chk.torch.gpu_ok)) return { used: !!(comp && comp.xgboost_device === 'cuda'), why: `PyTorch cannot use the GPU yet (${chk && chk.torch ? (chk.torch.why || (chk.torch.installed ? 'CPU-only build installed' : 'not installed')) : 'not checked'}). Run pc\\lab\\setup_lab.bat again and answer Y to PyTorch with CUDA.` + (comp && comp.xgboost_device === 'cuda' ? ' XGBoost already uses the GPU in the daily lab run.' : '') };
+  return { used: true, why: `Used by the lab: GRU sequence models every 6 hours${comp && comp.xgboost_device === 'cuda' ? ', XGBoost in the daily run' : ''}. Last GPU run: ${stats.gpuAt ? stats.gpuAt.slice(0, 16).replace('T', ' ') + ' UTC' : 'not yet'}${ctl.gpuRunning ? ' – running now' : ''}.` };
+}
+function spawnLab(J, threads, flag) {
+  stats[J.key] = new Date().toISOString(); saveShared(); ctl[flag] = J.script;
+  const cp = require('child_process').spawn(labPy(), [path.join(__dirname, 'lab', J.script)], { cwd: path.join(__dirname, 'lab'), stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, MOLI_DATA: DATA, MOLI_LAB_THREADS: threads, OMP_NUM_THREADS: threads } });
   try { os.setPriority(cp.pid, os.constants.priority.PRIORITY_LOW); } catch (e) { /* not allowed – runs at normal priority */ }
-  cp.on('error', (e) => { ctl.labRunning = false; oops(J.label, e); });
-  cp.on('exit', (code) => { ctl.labRunning = false; if (code === 0) journal(`${J.label} updated – see ${J.file} or Records → ${J.tab}`); else if (code === 4) journal(`${J.label}: another copy was already running – skipped`); else oops(J.label, new Error(`exited with code ${code}`)); });
+  cp.on('error', (e) => { ctl[flag] = false; oops(J.label, e); });
+  cp.on('exit', (code) => { ctl[flag] = false; if (code === 0) journal(`${J.label} updated – see ${J.file} or Records → ${J.tab}`); else if (code === 4) journal(`${J.label}: another copy was already running – skipped`); else oops(J.label, new Error(`exited with code ${code}`)); });
+}
+function runLabJobs() {
+  if (!fs.existsSync(labPy())) return;
+  const P = PROFILES[PROFILE]; governor();
+  const ramOk = gov.freeGb == null || gov.freeGb >= P.minFreeGb + 1;
+  // GPU job: the graphics card does the work, the CPU only feeds it → allowed unless you are using the PC heavily
+  const comp = readLab('compute.json');
+  if (!ctl.gpuRunning && ramOk && comp && comp.torch_device === 'cuda' && gov.other < P.stopAt && (!stats.gpuAt || Date.now() - Date.parse(stats.gpuAt) > GPU_JOB.every)) spawnLab(GPU_JOB, '1', 'gpuRunning');
+  // CPU-heavy lab jobs: only when the PC is idle enough for the chosen profile
+  if (ctl.labRunning || !ramOk || gov.other >= P.labIdleBelow) return;
+  const J = LAB_JOBS.find((j) => !stats[j.key] || Date.now() - Date.parse(stats[j.key]) > j.every); if (!J) return;
+  spawnLab(J, process.env.MOLI_LAB_THREADS || String(P.labThreads), 'labRunning');
 }
 
 async function runLongTerm() {
@@ -671,9 +734,13 @@ function startServer() {
       if (u.pathname === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8'), 'text/html');
       if (u.pathname === '/api/hw') { // Part J/G: measured only when the System tab asks
         return send(res, 200, { ...require('./monitor.js').sample(DATA), profile: PROFILE, profiles: Object.fromEntries(Object.entries(PROFILES).map(([k, v]) => [k, { label: v.label, why: v.why }])),
-          governor: { otherCpu: gov.other, limit: gov.limit, why: gov.why }, tasks: { now: ctl.busy, trainingThreads: POOL > 1 ? pool.workers.length : 1, trainingBusy: POOL > 1 ? pool.busy.size : (ctl.training ? 1 : 0), lab: ctl.labRunning || null, paused: ctl.paused, training: ctl.training } });
+          governor: { otherCpu: gov.other, limit: gov.limit, why: gov.why }, gpuStatus: gpuStatus(), tasks: { gpuJob: ctl.gpuRunning || null, now: ctl.busy, trainingThreads: POOL > 1 ? pool.workers.length : 1, trainingBusy: POOL > 1 ? pool.busy.size : (ctl.training ? 1 : 0), lab: ctl.labRunning || null, paused: ctl.paused, training: ctl.training } });
       }
       if (u.pathname === '/api/dash') return send(res, 200, dashData());
+      if (u.pathname === '/api/health') { // for scripts / monitoring: 200 when fine, 503 when something needs a look
+        const d = dashData(), lateMs = ctl.nextCheck ? Date.now() - Date.parse(ctl.nextCheck) : 0, ok = d.health.level !== 'problems' && lateMs < 30 * 60e3;
+        return send(res, ok ? 200 : 503, { ok, level: d.health.level, errors24: d.health.errors24, paused: ctl.paused, busy: ctl.busy, nextCheck: ctl.nextCheck, checkLateMin: Math.max(0, Math.round(lateMs / 60e3)), uptimeH: process.uptime() / 3600 });
+      }
       if (u.pathname === '/api/review') { const p = u.searchParams.get('p'); if (!['daily', 'weekly', 'monthly'].includes(p)) return send(res, 404, { error: 'p = daily | weekly | monthly' });
         try { return send(res, 200, fs.readFileSync(path.join(DATA, `review_${p}.txt`), 'utf8'), 'text/plain'); } catch (e) { return send(res, 200, 'Not written yet – reviews are rebuilt every hour.', 'text/plain'); } }
       if (u.pathname === '/api/overview') {
@@ -758,7 +825,7 @@ function dashData() {
   dashCache = { at: Date.now(), v: {
     health: { errors24, level: errors24 > 20 ? 'problems' : errors24 > 3 ? 'warnings' : 'ok', started: stats.started, nextCheck: ctl.nextCheck },
     mode: ctl.paused ? 'paused' : ctl.training ? 'trading + training on the past' : 'trading only', profile: PROFILES[PROFILE].label,
-    markets: MARKETS.length, labInstalled: fs.existsSync(path.join(__dirname, 'lab', '.venv')),
+    markets: MARKETS.length, gpu: gpuStatus(), labInstalled: fs.existsSync(path.join(__dirname, 'lab', '.venv')),
     reviews: reviews || rj('lab/reviews.json'), intel: rj('lab/intelligence.json'), compute: rj('lab/compute.json'),
     model: lastModel && { version: lastModel.version, time: lastModel.time, chosen: lastModel.chosen, kept: lastModel.ensemble_kept, useful: lastModel.useful,
       folds: lastModel.folds.map((f) => ({ year: f.year, scores: Object.fromEntries(Object.entries(f.scores).map(([k, s]) => [k, { auc: s.auc, skill: s.skill }])) })) },
@@ -821,7 +888,7 @@ async function main() {
   do {
     const until = Date.now() + LOOP_MIN * 60e3; ctl.checkNow = false; ctl.nextCheck = new Date(until).toISOString();
     if (!ctl.paused) await pass();
-    if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } try { reviews = require('./review.js').writeReviews(DATA, MARKETS); } catch (e) { oops('reviews', e); } }
+    if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } try { if (backupState()) journal('Daily backup of the account state saved in moli-data/backup (last 7 days kept)'); } catch (e) { oops('backup', e); } try { reviews = require('./review.js').writeReviews(DATA, MARKETS); } catch (e) { oops('reviews', e); } }
     if (!ctl.paused && (!stats.labAt || Date.now() - Date.parse(stats.labAt) > 864e5)) { try { await runLongTerm(); } catch (e) { oops('long-term lab', e); } }
     if (!ctl.paused && cmd !== 'once') { try { runLabJobs(); } catch (e) { oops('research lab', e); } }
     // spare time until the next market check → train on the past (Pause / Training off / Check now from the web page)
@@ -847,4 +914,4 @@ async function main() {
   saveShared(); journal('Stopped.');
 }
 if (require.main === module && !process.env.MOLI_WORKER) main().catch((e) => { oops('main', e); process.exit(1); });
-module.exports = { intraday, dailyCycle, trainingJob, trainInWorker, report, marketState, MARKETS };
+module.exports = { intraday, dailyCycle, trainingJob, trainInWorker, report, marketState, MARKETS, daily, history, load, save, backupState, toBars };

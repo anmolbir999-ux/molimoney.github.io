@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import warnings
+from pathlib import Path
 
 from common import LAB, now, write_text
 
@@ -20,8 +21,19 @@ from common import LAB, now, write_text
 DRIVER_MIN = {"12": (525.60, 528.33), "11.8": (450.80, 452.39)}
 
 
-def nvidia_smi() -> dict:
+def find_smi() -> str | None:
+    """nvidia-smi on PATH, or where older Windows drivers put it."""
     exe = shutil.which("nvidia-smi")
+    if exe:
+        return exe
+    for p in (r"C:\Windows\System32\nvidia-smi.exe", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def nvidia_smi() -> dict:
+    exe = find_smi()
     if not exe:
         return {"found": False, "why": "nvidia-smi not found – no NVIDIA driver installed, or not on PATH"}
     try:
@@ -64,7 +76,8 @@ def test_xgboost(gpu_present: bool) -> dict:
         with warnings.catch_warnings(record=True) as w:  # XGBoost quietly falls back to the CPU with only a warning
             warnings.simplefilter("always")
             xgb.XGBClassifier(n_estimators=5, tree_method="hist", device="cuda").fit(X, y)
-        fell_back = [str(x.message) for x in w if "GPU" in str(x.message) or "CUDA" in str(x.message)]
+        # only XGBoost's own "no GPU, using the CPU" messages count – other warnings that mention CUDA are harmless
+        fell_back = [str(x.message) for x in w if any(k in str(x.message) for k in ("No visible GPU", "changed from GPU to CPU", "not compiled with CUDA", "CUDA is not available"))]
         r["gpu_ok"] = not fell_back
         if fell_back:
             r["why"] = fell_back[0].splitlines()[-1][:300]
@@ -110,7 +123,7 @@ def main() -> dict:
     L.append(f"XGBoost {x.get('version', '-')}: " + ("GPU works" if x.get("gpu_ok") else f"CPU only ({x.get('why', 'not installed')})"))
     t = res["torch"]
     L.append(f"PyTorch {t.get('version', '-')}: " + (f"GPU works ({t.get('device')}, {t.get('vram_free_mb')} MB free)" if t.get("gpu_ok") else f"CPU only ({t.get('why', 'no CUDA')})"))
-    L += ["", "Next: run gpu_bench.py – the GPU is only used if it is measurably faster on this project's own work."]
+    L += ["", "Next: gpu_bench.py times CPU vs GPU on this project's own work; the GPU is used whenever it works and is not much slower (it frees your CPU)."]
     write_text("gpu_check.txt", "\n".join(L) + "\n")
     (LAB / "gpu_check.json").write_text(json.dumps(res, indent=1))
     (LAB / "cuda12.flag").write_text(str(res["cuda_line_supported_by_driver"] == "12"))  # read by setup_lab.bat

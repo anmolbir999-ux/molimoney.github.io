@@ -2,8 +2,8 @@
 
 Workload: the Part C prediction dataset (10 causal features per stock per day from the price cache, label = higher
 20 sessions later), at three sizes. XGBoost (hist) on CPU vs `device="cuda"`; a small PyTorch network too if torch is
-installed. The GPU is chosen only if it is at least 1.5× faster at the largest size AND ran without errors;
-otherwise the CPU (always the fallback). Result: moli-data/lab/gpu_benchmark.txt and compute.json.
+installed. The GPU is chosen when it works and is at least 0.8× as fast as the CPU at the largest size: even at equal
+speed, work done on the graphics card leaves the CPU free for your own programs. Otherwise the CPU (always the fallback). Result: moli-data/lab/gpu_benchmark.txt and compute.json.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import numpy as np
 
 from common import LAB, dataset, load_cache, now, write_text
 
-SPEEDUP_NEEDED = 1.5
+SPEEDUP_NEEDED = 0.8  # the GPU is used if it is not much slower than the CPU: work on the GPU leaves the CPU free for you
 THREADS = int(os.environ.get("MOLI_LAB_THREADS", "4"))  # leave CPU for the trader, the browser and your other work
 
 
@@ -98,14 +98,14 @@ def main() -> dict:
     tb = res["torch"].get(sizes[-1]) or {}
     use_torch_gpu = bool(tb.get("gpu_s")) and tb["cpu_s"] / tb["gpu_s"] >= SPEEDUP_NEEDED
     comp = {"xgboost_device": "cuda" if use_xgb_gpu else "cpu", "torch_device": "cuda" if use_torch_gpu else "cpu", "decided": now(),
-            "reason": (f"GPU {big['cpu_s'] / big['gpu_s']:.1f}× faster at {sizes[-1]:,} rows" if use_xgb_gpu else
-                       "CPU: " + ("no working GPU" if not big["gpu_s"] else f"GPU only {big['cpu_s'] / big['gpu_s']:.1f}× faster (needs {SPEEDUP_NEEDED}×)")),
+            "reason": (f"GPU runs at {big['cpu_s'] / big['gpu_s']:.1f}× the CPU speed at {sizes[-1]:,} rows – used, it leaves the CPU free" if use_xgb_gpu else
+                       "CPU: " + ("no working GPU" if not big["gpu_s"] else f"the GPU was much slower ({big['cpu_s'] / big['gpu_s']:.1f}× the CPU speed)")),
             "threads": THREADS}
     (LAB / "compute.json").write_text(json.dumps(comp, indent=1))
     (LAB / "gpu_benchmark.json").write_text(json.dumps(res, indent=1))
     L = [f"CPU vs GPU BENCHMARK – {res['time']} – this project's own prediction dataset ({len(X):,} rows)", *rows, "",
          f"Decision: XGBoost on {comp['xgboost_device'].upper()}, PyTorch on {comp['torch_device'].upper()} – {comp['reason']}.",
-         "The CPU is always the fallback: if the GPU errors or runs out of memory, the lab switches to the CPU on its own.",
+         "The GPU is used whenever it is at least 0.8× as fast – that frees your CPU. If the GPU errors or runs out of memory, the lab switches to the CPU on its own.",
          f"CPU threads used by the lab: {THREADS} (MOLI_LAB_THREADS) – the trading program and your other work keep the rest."]
     write_text("gpu_benchmark.txt", "\n".join(L) + "\n", to_records=True)
     print("\n".join(L))

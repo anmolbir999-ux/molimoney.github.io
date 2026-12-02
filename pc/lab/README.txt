@@ -21,7 +21,10 @@ SET UP (once)
   PyTorch is optional:  setup_lab.bat torch   (asks first; ~2.5 GB for the CUDA build).
 
 GPU RULES
-  - The GPU is used only if the benchmark shows it at least 1.5x faster. Otherwise the CPU.
+  - The GPU is used whenever it works and is at least 0.8x as fast as the CPU – work on the graphics card
+    leaves your CPU free for your own programs. Otherwise the CPU.
+  - gpu_worker.py: every 6 hours the trader gives the GPU a job (GRU models for 5/10/20/60-session horizons,
+    walk-forward) -> gpu_report.txt, Records -> GPU research. The System tab says why the GPU is or isn't used.
   - If the GPU errors or runs out of memory, the lab falls back to the CPU by itself.
   - CPU threads for the lab come from the resource profile (System tab): Performance 4, Balanced 2, Low 1.
   - The trader starts the lab only when your PC is idle enough for the chosen profile, at low priority,
