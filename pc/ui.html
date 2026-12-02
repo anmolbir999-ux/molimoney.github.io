@@ -80,7 +80,7 @@
   </section>
   <section id="tab_longterm" hidden><div id="lt">Loading…</div></section>
   <section id="tab_records" hidden>
-    <nav class="subtabs" id="subtabs"><a data-r="journal" class="on">Journal</a><a data-r="mistakes">Mistakes</a><a data-r="lessons">Lessons</a><a data-r="training">Training runs</a><a data-r="report">Report</a><a data-r="intel">Intelligence</a><a data-r="learn">Learning</a><a data-r="files">Files</a></nav>
+    <nav class="subtabs" id="subtabs"><a data-r="journal" class="on">Journal</a><a data-r="mistakes">Mistakes</a><a data-r="lessons">Lessons</a><a data-r="training">Training runs</a><a data-r="report">Report</a><a data-r="intel">Intelligence</a><a data-r="learn">Learning</a><a data-r="gpu">GPU research</a><a data-r="files">Files</a></nav>
     <div class="card"><div id="other">Loading…</div></div></section>
   <p class="m">Paper trading only – no real money. Prices: Yahoo Finance (free, can be delayed). The page refreshes every 20 seconds. <a href="/api/report" target="_blank">Full report (report.txt)</a> · all records are .txt files in the moli-data folder.</p>
 </main>
@@ -92,7 +92,7 @@ const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 const num = (x) => (x == null ? '–' : (+x).toLocaleString(undefined, { maximumFractionDigits: 2 }));
 let ov = null, sel = null, selStock = null, md = null, tab = 'overview', rtab = 'journal';
 const COL = { cone: 'var(--ochre)', brain: 'var(--slate)', hold: 'var(--sage)', index: 'var(--muted)', guess: 'var(--line)', clay: 'var(--clay)' };
-const TEXT = { learn: ['learning_report.txt', 'Self-learning cycle: mistakes, ideas, tested rule versions, accepted or rejected (never applied by itself)'], intel: ['intelligence_report.txt', 'Machine-learning lab: market regimes, strategies by regime, can ML predict?, drift, calibration, data problems'], journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
+const TEXT = { gpu: ['gpu_report.txt', 'GRU sequence models trained on the graphics card every 6 hours (research only)'], learn: ['learning_report.txt', 'Self-learning cycle: mistakes, ideas, tested rule versions, accepted or rejected (never applied by itself)'], intel: ['intelligence_report.txt', 'Machine-learning lab: market regimes, strategies by regime, can ML predict?, drift, calibration, data problems'], journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
   training: ['training_runs.txt', 'One line per training run on past data'], report: [null, 'Summary (also in report.txt, rewritten every hour)'], longterm: [null, 'Long-term investing lab – what real history says about SIPs, panic-selling, spreading across countries, fees, missing the best days and adding gold (longterm_summary.txt, updated daily)'], files: [null, 'All records – click to download'] };
 async function control(action) { await fetch('/api/control', { method: 'POST', body: JSON.stringify({ action }) }); load(); }
 $('b_pause').onclick = () => control(ov && ov.ctl.paused ? 'resume' : 'pause');
@@ -204,6 +204,7 @@ async function renderHealth() {
     tile('Trades closed (7 d)', w.total == null ? '–' : w.total, w.total ? `${w.profitable} won · ${w.unprofitable} lost` : ''),
     tile('Largest fall (cone)', dd == null ? '–' : pct(dd), 'from a peak, since start', dd < -10 ? 'neg' : ''),
     tile('Best / worst (7 d)', w.best ? esc(w.best) : '–', w.worst ? `worst: ${esc(w.worst)}` : ''),
+    tile('Graphics card', d.gpu && d.gpu.used ? 'in use' : 'idle', d.gpu ? `<span title="${esc(d.gpu.why)}">${esc(d.gpu.why.length > 70 ? d.gpu.why.slice(0, 68) + '… (System tab)' : d.gpu.why)}</span>` : '', d.gpu && d.gpu.used ? 'pos' : ''),
   ].join('')}</div>`;
 }
 
@@ -287,6 +288,8 @@ async function renderSystem() {
   <div class="card"><b>Background work right now</b>
     <div class="row"><span class="m">Main task</span><span>${esc(t.now || '–')}</span></div>
     <div class="row"><span class="m">Training threads</span><span>${t.paused ? 'paused' : t.training ? `${t.trainingBusy} of ${t.trainingThreads} busy` : 'off'}</span></div>
+    <div class="row"><span class="m">Graphics card</span><span class="${x.gpuStatus && x.gpuStatus.used ? 'pos' : ''}" style="white-space:normal;text-align:right;max-width:70%">${x.gpuStatus ? esc(x.gpuStatus.why) : '–'}</span></div>
+    <div class="row"><span class="m">GPU job</span><span>${t.gpuJob ? 'running (GRU models on the GPU)' : 'idle'}</span></div>
     <div class="row"><span class="m">Research lab (Python)</span><span>${t.lab ? esc(t.lab) + ' – running at low priority' : d && d.labInstalled ? 'idle' : 'not installed'}</span></div>
     <div class="row"><span class="m">Compute device for ML</span><span>${d && d.compute ? `XGBoost on ${esc(d.compute.xgboost_device.toUpperCase())} – ${esc(d.compute.reason)}` : 'not benchmarked'}</span></div>
     <p class="explain">CPU numbers are measured between two page refreshes (every 20 s); the GPU is checked every 30 s and the folder size every 10 minutes, so watching this costs almost nothing.</p></div>`;
@@ -304,7 +307,7 @@ async function showTab() {
   const rt = rtab, [file, title] = TEXT[rt]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
   try {
     if (rt === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
-    else if (rt === 'intel' || rt === 'learn') { const r = await fetch(`/api/text?name=${file}&n=2000`); h += r.ok ? `<pre>${esc(await r.text())}</pre>` : '<p class="m">Not run yet. This optional lab needs Python: double-click pc\\lab\\setup_lab.bat once (see pc/lab/README.txt). After that it runs here once a day by itself.</p>'; }
+    else if (rt === 'intel' || rt === 'learn' || rt === 'gpu') { const r = await fetch(`/api/text?name=${file}&n=2000`); h += r.ok ? `<pre>${esc(await r.text())}</pre>` : '<p class="m">Not run yet. This optional lab needs Python: double-click pc\\lab\\setup_lab.bat once (see pc/lab/README.txt). After that it runs here once a day by itself.</p>'; }
     else if (rt === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt. Files in archive/ are older records compressed to save space (.txt.gz – open with 7-Zip or any unzip tool).</p>`; }
     else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += rt === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
   } catch (e) { h += '<p class="m">Not available yet.</p>'; }

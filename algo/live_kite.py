@@ -33,7 +33,7 @@ Execution algorithms (Part 3B – how institutions place large orders):
   * twap    : split into equal slices spread evenly over --minutes
   * vwap    : slices sized by the stock's typical intraday volume curve
   * iceberg : Kite's ICEBERG variety – exchange shows only one leg at a time
-Safety: dry-run default, typed confirmation for --live, max order value, max orders
+Safety: REAL ORDERS ARE DISABLED during the research phase (REAL_ORDERS_DISABLED). Dry-run default, typed confirmation for --live, max order value, max orders
 per run, kill-switch file, rate limiting, and a CSV log of every order.
 """
 
@@ -53,6 +53,11 @@ import pandas as pd
 import indicators as ind
 import strategies
 from data import IST, download, drop_incomplete_today
+
+# PROJECT SAFETY RULE (research phase): no real-money trading, no live order execution, no automatic broker orders.
+# --live is refused while this is True. Changing it is a deliberate, manual decision – never something a model,
+# script or learning cycle may do. Dry runs (PaperKite) still work and never contact the broker for orders.
+REAL_ORDERS_DISABLED = True
 
 TOKEN_FILE = Path(".kite_token.json")
 ORDER_LOG = Path("orders_log.csv")
@@ -172,6 +177,8 @@ def vwap_weights(ticker: str, slices: int) -> list[float]:
 # ---------------------------------------------------------------- order placement
 def place(kite, a, symbol: str, side: str, qty: int, ticker: str, live: bool) -> list[str]:
     """Send `qty` shares using the chosen execution algorithm. Returns order ids."""
+    if live and REAL_ORDERS_DISABLED:  # second lock, in case a caller skips cmd_run's check
+        raise SystemExit("Real orders are disabled (REAL_ORDERS_DISABLED).")
     buy = side == "BUY"
     tt = kite.TRANSACTION_TYPE_BUY if buy else kite.TRANSACTION_TYPE_SELL
 
@@ -252,6 +259,9 @@ def cmd_run(a) -> None:
     if KILL_SWITCH.exists():
         raise SystemExit(f"{KILL_SWITCH} file present – trading disabled. Delete it to resume.")
     live = a.live
+    if live and REAL_ORDERS_DISABLED:
+        raise SystemExit("Real orders are switched off for the research / paper-trading phase (REAL_ORDERS_DISABLED in "
+                         "live_kite.py). Run without --live for a dry run.")
     if live:
         print("⚠  LIVE MODE: real orders with real money. Most retail traders lose money.")
         if input("Type YES to continue: ").strip() != "YES":
@@ -328,7 +338,7 @@ def main() -> None:
     r.add_argument("--slices", type=int, default=4)
     r.add_argument("--minutes", type=float, default=15, help="TWAP/VWAP duration")
     r.add_argument("--assume-holding", nargs="*", help="dry-run only, e.g. RELIANCE=10")
-    r.add_argument("--live", action="store_true", help="send REAL orders")
+    r.add_argument("--live", action="store_true", help="send REAL orders (disabled: REAL_ORDERS_DISABLED)")
     a = ap.parse_args()
     {"login": cmd_login, "status": cmd_status, "run": cmd_run}[a.cmd](a)
 

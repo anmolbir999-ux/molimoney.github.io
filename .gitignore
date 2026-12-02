@@ -2,3 +2,6 @@ moli-data/
 handoff/*.zip
 pc/lab/.venv
 __pycache__/
+.kite_token.json
+.env
+*.jks
