@@ -42,15 +42,15 @@ function simulate(V, preds, bars, syms, D, regime) {
   const R = { sellOnTrendDown: true, minScore: 0, skipRegimes: [], skipLeanDown: false, ...V };
   const z = R.coneZ / (E.CONE_Z || 1.64);
   let cash = 1e6; const slice = 1e6 / syms.length, pos = {}, pend = {}, trades = [];
-  let peak = 1e6, maxDd = 0;
+  let peak = 1e6, maxDd = 0, prevVal = 1e6, costs = 0; const daily = [];
   for (const d of D) {
     for (const s of syms) {
       const b = bars[s], i = b.idx[d]; if (i === undefined) continue;
       const pd = pend[s];
       if (pd) {
         delete pend[s];
-        if (pd.side === 'BUY' && !pos[s]) { const p = b.o[i] * (1 + SLIP / 100), q = Math.floor(Math.min(slice, cash) / (p * (1 + COST / 100))); if (q > 0) { cash -= q * p * (1 + COST / 100); pos[s] = { q, ep: p, k: 0, info: pd.info, e: d }; } }
-        else if (pd.side === 'SELL' && pos[s]) { const H = pos[s], p = b.o[i] * (1 - SLIP / 100), net = H.q * p * (1 - COST / 100), c0 = H.q * H.ep * (1 + COST / 100); cash += net; trades.push({ ret: (net / c0 - 1) * 100, why: pd.why, e: H.e }); delete pos[s]; }
+        if (pd.side === 'BUY' && !pos[s]) { const p = b.o[i] * (1 + SLIP / 100), q = Math.floor(Math.min(slice, cash) / (p * (1 + COST / 100))); if (q > 0) { cash -= q * p * (1 + COST / 100); costs += q * b.o[i] * (COST + SLIP) / 100; pos[s] = { q, ep: p, k: 0, info: pd.info, e: d }; } }
+        else if (pd.side === 'SELL' && pos[s]) { const H = pos[s], p = b.o[i] * (1 - SLIP / 100), net = H.q * p * (1 - COST / 100), c0 = H.q * H.ep * (1 + COST / 100); cash += net; costs += H.q * b.o[i] * (COST + SLIP) / 100; trades.push({ ret: (net / c0 - 1) * 100, pnl: net - c0, why: pd.why, e: H.e }); delete pos[s]; }
       }
       const P = preds[s][d], H = pos[s];
       if (H) {
@@ -69,11 +69,19 @@ function simulate(V, preds, bars, syms, D, regime) {
     }
     let val = cash; for (const s in pos) { const b = bars[s], i = b.idx[d]; val += pos[s].q * (i !== undefined ? b.c[i] : pos[s].ep); }
     peak = Math.max(peak, val); maxDd = Math.min(maxDd, val / peak - 1);
+    daily.push(val / prevVal - 1); prevVal = val;
   }
   let val = cash; const last = D[D.length - 1];
   for (const s in pos) { const b = bars[s], i = b.idx[last]; val += pos[s].q * (i !== undefined ? b.c[i] : pos[s].ep); }
-  return { ret: (val / 1e6 - 1) * 100, maxDd: maxDd * 100, trades: trades.length, avgTrade: trades.reduce((a, t) => a + t.ret, 0) / (trades.length || 1),
-    win: trades.filter((t) => t.ret > 0).length / (trades.length || 1) * 100 };
+  // Part E metrics (daily returns, 252 sessions a year; risk-free rate 0 – paper money)
+  const n = daily.length || 1, mean = daily.reduce((a, x) => a + x, 0) / n, sd = Math.sqrt(daily.reduce((a, x) => a + (x - mean) ** 2, 0) / n);
+  const down = Math.sqrt(daily.reduce((a, x) => a + Math.min(0, x) ** 2, 0) / n);
+  const gains = trades.filter((t) => t.pnl > 0).reduce((a, t) => a + t.pnl, 0), losses = -trades.filter((t) => t.pnl < 0).reduce((a, t) => a + t.pnl, 0);
+  const ret = (val / 1e6 - 1) * 100;
+  return { ret, maxDd: maxDd * 100, trades: trades.length, avgTrade: trades.reduce((a, t) => a + t.ret, 0) / (trades.length || 1),
+    win: trades.filter((t) => t.ret > 0).length / (trades.length || 1) * 100,
+    sharpe: sd > 0 ? (mean / sd) * Math.sqrt(252) : 0, sortino: down > 0 ? (mean / down) * Math.sqrt(252) : 0,
+    profitFactor: losses > 0 ? gains / losses : (gains > 0 ? 99 : 0), recovery: maxDd < 0 ? ret / (-maxDd * 100) : 0, costsPct: costs / 1e6 * 100 };
 }
 
 const out = { windows: [], started: new Date().toISOString() };

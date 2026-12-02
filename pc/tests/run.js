@@ -89,6 +89,9 @@ test('rule tester: identical rule versions give identical results; costs make tr
   const w = JSON.parse(fs.readFileSync(of, 'utf8')).windows[0];
   assert.deepEqual(w.res.production, w.res.same);
   assert.equal(w.res.never.trades, 0); assert.equal(w.res.never.ret, 0, 'no trades → no gain, no loss');
+  assert.equal(w.res.never.costsPct, 0); assert.equal(w.res.never.sharpe, 0); assert.equal(w.res.never.maxDd, 0);
+  const p = w.res.production; for (const k of ['sharpe', 'sortino', 'profitFactor', 'recovery', 'costsPct', 'win']) assert.ok(Number.isFinite(p[k]), k);
+  if (p.trades) assert.ok(p.costsPct > 0, 'every trade pays costs');
   assert.ok(fs.readdirSync(pred).length === 3, 'predictions cached for reuse');
 });
 

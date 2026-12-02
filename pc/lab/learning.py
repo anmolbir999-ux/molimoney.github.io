@@ -210,6 +210,9 @@ def main():
     markets = [m for m in markets if len(m["stocks"]) >= 5 and m["index"] in cache]
     W = windows_for(cache, markets)
     seq = len(reg["versions"])
+    done = {vid(v["params"]): v for v in reg["versions"] if v.get("parent") == pid}
+    skipped = [(h, done[vid(h["params"])]) for h in H if vid(h["params"]) in done]
+    H = [h for h in H if vid(h["params"]) not in done]  # never re-test an idea on the same unseen windows
     cands = {}
     for h in H:
         seq += 1
@@ -239,6 +242,10 @@ def main():
          "5    IDEAS FROM THE PATTERNS (only from cone trades that started before " + DEV_END + f": {n_pat:,} trades)"]
     for h in H:
         L.append(f"  {h['id']}: {json.dumps(h['change'])} – {h['why']}")
+    for h, v in skipped:
+        L.append(f"  (already tested as {v['id']} on {v['created'][:10]}: {v['decision']} – not re-tested, so the unseen windows stay unseen)")
+    if not H:
+        L.append("  No new ideas this time – only the production rules are re-measured.")
     L += ["", f"7-8  TEST: the same {len(W)} past windows of ~2 years for every version ({', '.join(m['id'] for m in markets)}, {STOCKS} stocks each)",
           f"  {'window':36} {'hold':>7} {'production':>11} " + " ".join(f"{k:>8}" for k in cands)]
     for r in rows:
@@ -257,6 +264,17 @@ def main():
     reg["history"].append({"time": now(), "production": pid, "tested": list(cands), "accepted": [a["id"] for a in acc]})
     reg["production"] = {"id": pid, "params": prod}
     REG.write_text(json.dumps(reg, indent=1))
+    # Part E: full metrics on the UNSEEN windows (averaged per window)
+    def avg(v, k):
+        a = [r["res"][v].get(k) for r in rows if r["set"] == "unseen" and r["res"][v].get(k) is not None]
+        return float(np.mean(a)) if a else float("nan")
+    L += ["", "VALIDATION METRICS on the unseen windows (average per ~2-year window; costs 0.10% + 0.05% slippage per side included)",
+          f"  {'version':12} {'return':>8} {'max fall':>9} {'Sharpe':>7} {'Sortino':>8} {'win':>6} {'profit f.':>9} {'exp./trade':>10} {'recovery':>9} {'costs':>7} {'trades':>7}"]
+    for v in ["production", *cands]:
+        L.append(f"  {v:12} {avg(v, 'ret'):7.1f}% {avg(v, 'maxDd'):8.1f}% {avg(v, 'sharpe'):7.2f} {avg(v, 'sortino'):8.2f} {avg(v, 'win'):5.0f}% "
+                 f"{avg(v, 'profitFactor'):9.2f} {avg(v, 'avgTrade'):9.2f}% {avg(v, 'recovery'):9.2f} {avg(v, 'costsPct'):6.2f}% {avg(v, 'trades'):7.0f}")
+    hold_u = [r["hold"] for r in rows if r["set"] == "unseen"]
+    L.append(f"  {'just hold':12} {np.mean(hold_u) if hold_u else float('nan'):7.1f}%   (same stocks, bought at the start of each window)")
     hold_beat = np.mean([r["hold"] > r["res"]["production"]["ret"] for r in rows]) if rows else float("nan")
     L += ["", f"  Simply holding the same stocks beat the production rules in {hold_beat * 100:.0f}% of the windows."]
     if acc:
