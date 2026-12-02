@@ -289,10 +289,12 @@ async function renderSystem() {
     <div class="row"><span class="m">Main task</span><span>${esc(t.now || '–')}</span></div>
     <div class="row"><span class="m">Training threads</span><span>${t.paused ? 'paused' : t.training ? `${t.trainingBusy} of ${t.trainingThreads} busy` : 'off'}</span></div>
     <div class="row"><span class="m">Graphics card</span><span class="${x.gpuStatus && x.gpuStatus.used ? 'pos' : ''}" style="white-space:normal;text-align:right;max-width:70%">${x.gpuStatus ? esc(x.gpuStatus.why) : '–'}</span></div>
-    <div class="row"><span class="m">GPU job</span><span>${t.gpuJob ? 'running (GRU models on the GPU)' : 'idle'}</span></div>
+    <div class="row"><span class="m">GPU job</span><span>${t.gpuJob ? 'running (GRU models on the GPU)' : `idle <button class="ghost" id="b_gpu" style="padding:3px 10px;margin-left:6px">Use the GPU now</button>`}</span></div>
+    <p class="explain" id="gpumsg">Task Manager shows the "3D" engine by default – GPU computing appears under "Cuda" or "Compute_0" (Performance → GPU → click a small graph's name to switch). Not working? Double-click <b>pc\\lab\\gpu_now.bat</b>: it shows each step on screen and fixes PyTorch if needed.</p>
     <div class="row"><span class="m">Research lab (Python)</span><span>${t.lab ? esc(t.lab) + ' – running at low priority' : d && d.labInstalled ? 'idle' : 'not installed'}</span></div>
     <div class="row"><span class="m">Compute device for ML</span><span>${d && d.compute ? `XGBoost on ${esc(d.compute.xgboost_device.toUpperCase())} – ${esc(d.compute.reason)}` : 'not benchmarked'}</span></div>
     <p class="explain">CPU numbers are measured between two page refreshes (every 20 s); the GPU is checked every 30 s and the folder size every 10 minutes, so watching this costs almost nothing.</p></div>`;
+  if ($('b_gpu')) $('b_gpu').onclick = async () => { const r = await fetch('/api/control', { method: 'POST', body: JSON.stringify({ action: 'gpu-now' }) }); const j = await r.json().catch(() => ({})); $('gpumsg').innerHTML = r.ok ? '<b class="pos">Started – the GPU is working now (Task Manager → GPU → Cuda).</b>' : `<b class="neg">${esc(j.error || 'Could not start')}</b>`; };
   document.querySelectorAll('#system [data-prof]').forEach((el) => { el.onclick = async () => { await control('profile:' + el.dataset.prof); dashAt = 0; renderSystem(); }; });
 }
 async function showTab() {

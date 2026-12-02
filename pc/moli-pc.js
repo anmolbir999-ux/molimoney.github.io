@@ -788,6 +788,7 @@ function startServer() {
           else if (a === 'train-off') { ctl.training = false; writeSettings({ training: false }); journal('Training on the past switched off from the web page.'); }
           else if (a === 'train-on') { ctl.training = true; writeSettings({ training: true }); journal('Training on the past switched on from the web page.'); }
           else if (a === 'check') { ctl.checkNow = true; journal('Market check requested from the web page.'); }
+          else if (a === 'gpu-now') { const comp = readLab('compute.json'); if (!fs.existsSync(labPy())) return send(res, 409, { error: 'The research lab is not installed: double-click pc\\lab\\gpu_now.bat' }); if (ctl.gpuRunning) return send(res, 409, { error: 'The GPU job is already running' }); if (!comp || comp.torch_device !== 'cuda') return send(res, 409, { error: 'PyTorch cannot use the GPU yet – double-click pc\\lab\\gpu_now.bat to fix it and see why' }); spawnLab(GPU_JOB, '1', 'gpuRunning'); journal('GPU job started from the web page.'); }
           else if (typeof a === 'string' && a.startsWith('profile:') && PROFILES[a.slice(8)]) { PROFILE = a.slice(8); gov.at = 0; writeSettings({ profile: PROFILE }); journal(`Resource profile: ${PROFILES[PROFILE].label} – ${PROFILES[PROFILE].why}.`); }
           else return send(res, 400, { error: 'unknown action' });
           send(res, 200, { ok: true, ctl });
