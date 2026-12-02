@@ -29,5 +29,23 @@ GPU RULES
   GTX 1650 Ti (4 GB): the prediction dataset is ~0.5 million rows x 10 numbers, about 20 MB, so it
   fits easily. For data this small the CPU is often as fast – the benchmark decides, not a guess.
 
+WHAT THE LAB DOES (reports appear on the web page: Records -> Intelligence / Learning)
+  intelligence.py  (Part C, ~2-5 min, runs by itself once a day while the trader runs, low priority, 2 threads)
+    C1 market regimes: each index's trend x volatility today, and what each regime was followed by in the past
+    C2 the trader's own trades grouped by the regime they started in
+    C3 can machine learning predict "higher in 20 sessions"? Logistic / random forest / gradient boosting / XGBoost
+       and their average, tested walk-forward year by year (no peeking, fixed settings). The average ("ensemble") is
+       kept only if it beats the best single model and the base rate on the selection years AND a final year.
+    C4 drift: do recent markets look different from the training data? (PSI per feature, Page-Hinkley on errors)
+    C5 calibration: when a model says 58%, how often did it happen? Plus how often the price cone held.
+    C6 data problems in the price cache (bad ticks, unadjusted splits, gaps, frozen prices, symbols that stopped)
+    -> moli-data/intelligence_report.txt, lab/model_registry.json (every model version + scores; never deployed)
+  learning.py  (Part D, first run 5-15 min, then faster; runs by itself once a week)
+    mistakes by category and recurring ones -> ideas for rule changes -> each idea becomes a versioned candidate ->
+    tested against the current rules on the same past windows (before 2019 = development, 2019+ = unseen; ideas only
+    come from trades before 2019) -> accepted only if better on both, in most unseen windows, without deeper falls.
+    An accepted candidate is NOT applied by itself: the report says what to change and you decide.
+    -> moli-data/learning_report.txt, lab/rule_versions.json (IDs, dates, dataset, parameters, results, reasons)
+
 UNDO
   Delete the folder pc\lab\.venv. Nothing else was installed.

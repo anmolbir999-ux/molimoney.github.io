@@ -588,6 +588,24 @@ function report() {
 
 // ------------------------------------------------------------------ long-term investing lab (pc/longterm.js), refreshed daily
 let labText = null;
+/** Optional Python research lab (pc/lab): if its .venv exists, run a lab script in a separate low-priority process with 2
+ * threads – intelligence.py daily (Part C), learning.py weekly (Part D). Never awaited: trading and the page carry on;
+ * the lab only writes reports. One lab script at a time. */
+const LAB_JOBS = [{ script: 'intelligence.py', key: 'intelAt', every: 864e5, label: 'Machine-learning lab', file: 'intelligence_report.txt', tab: 'Intelligence' },
+  { script: 'learning.py', key: 'learnAt', every: 7 * 864e5, label: 'Learning cycle', file: 'learning_report.txt', tab: 'Learning' }];
+function runLabJobs() {
+  const py = path.join(__dirname, 'lab', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  if (ctl.labRunning || !fs.existsSync(py)) return;
+  const J = LAB_JOBS.find((j) => !stats[j.key] || Date.now() - Date.parse(stats[j.key]) > j.every); if (!J) return;
+  stats[J.key] = new Date().toISOString(); saveShared(); ctl.labRunning = J.script;
+  const th = process.env.MOLI_LAB_THREADS || '2';
+  const cp = require('child_process').spawn(py, [path.join(__dirname, 'lab', J.script)], { cwd: path.join(__dirname, 'lab'), stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, MOLI_DATA: DATA, MOLI_LAB_THREADS: th, OMP_NUM_THREADS: th } });
+  try { os.setPriority(cp.pid, os.constants.priority.PRIORITY_LOW); } catch (e) { /* not allowed – runs at normal priority */ }
+  cp.on('error', (e) => { ctl.labRunning = false; oops(J.label, e); });
+  cp.on('exit', (code) => { ctl.labRunning = false; if (code === 0) journal(`${J.label} updated – see ${J.file} or Records → ${J.tab}`); else oops(J.label, new Error(`exited with code ${code}`)); });
+}
+
 async function runLongTerm() {
   ctl.busy = 'Long-term investing lab';
   const r = await require('./longterm.js').runLab(history);
@@ -745,6 +763,7 @@ async function main() {
     if (!ctl.paused) await pass();
     if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } }
     if (!ctl.paused && (!stats.labAt || Date.now() - Date.parse(stats.labAt) > 864e5)) { try { await runLongTerm(); } catch (e) { oops('long-term lab', e); } }
+    if (!ctl.paused && cmd !== 'once') { try { runLabJobs(); } catch (e) { oops('research lab', e); } }
     // spare time until the next market check → train on the past (Pause / Training off / Check now from the web page)
     do {
       if (stopping || ctl.checkNow) break;

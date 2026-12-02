@@ -74,7 +74,7 @@
   </section>
   <section id="tab_longterm" hidden><div id="lt">Loading…</div></section>
   <section id="tab_records" hidden>
-    <nav class="subtabs" id="subtabs"><a data-r="journal" class="on">Journal</a><a data-r="mistakes">Mistakes</a><a data-r="lessons">Lessons</a><a data-r="training">Training runs</a><a data-r="report">Report</a><a data-r="files">Files</a></nav>
+    <nav class="subtabs" id="subtabs"><a data-r="journal" class="on">Journal</a><a data-r="mistakes">Mistakes</a><a data-r="lessons">Lessons</a><a data-r="training">Training runs</a><a data-r="report">Report</a><a data-r="intel">Intelligence</a><a data-r="learn">Learning</a><a data-r="files">Files</a></nav>
     <div class="card"><div id="other">Loading…</div></div></section>
   <p class="m">Paper trading only – no real money. Prices: Yahoo Finance (free, can be delayed). The page refreshes every 20 seconds. <a href="/api/report" target="_blank">Full report (report.txt)</a> · all records are .txt files in the moli-data folder.</p>
 </main>
@@ -86,7 +86,7 @@ const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 const num = (x) => (x == null ? '–' : (+x).toLocaleString(undefined, { maximumFractionDigits: 2 }));
 let ov = null, sel = null, selStock = null, md = null, tab = 'overview', rtab = 'journal';
 const COL = { cone: 'var(--ochre)', brain: 'var(--slate)', hold: 'var(--sage)', index: 'var(--muted)', guess: 'var(--line)', clay: 'var(--clay)' };
-const TEXT = { journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
+const TEXT = { learn: ['learning_report.txt', 'Self-learning cycle: mistakes, ideas, tested rule versions, accepted or rejected (never applied by itself)'], intel: ['intelligence_report.txt', 'Machine-learning lab: market regimes, strategies by regime, can ML predict?, drift, calibration, data problems'], journal: ['journal.txt', 'Everything that happened, newest first'], mistakes: ['mistakes.txt', 'Every losing trade and what went wrong (live)'], lessons: ['lessons.txt', 'Setups it learned to skip – or started using again'],
   training: ['training_runs.txt', 'One line per training run on past data'], report: [null, 'Summary (also in report.txt, rewritten every hour)'], longterm: [null, 'Long-term investing lab – what real history says about SIPs, panic-selling, spreading across countries, fees, missing the best days and adding gold (longterm_summary.txt, updated daily)'], files: [null, 'All records – click to download'] };
 async function control(action) { await fetch('/api/control', { method: 'POST', body: JSON.stringify({ action }) }); load(); }
 $('b_pause').onclick = () => control(ov && ov.ctl.paused ? 'resume' : 'pause');
@@ -184,6 +184,7 @@ async function showTab() {
   const rt = rtab, [file, title] = TEXT[rt]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
   try {
     if (rt === 'report') h += `<pre>${esc(await (await fetch('/api/report')).text())}</pre>`;
+    else if (rt === 'intel' || rt === 'learn') { const r = await fetch(`/api/text?name=${file}&n=2000`); h += r.ok ? `<pre>${esc(await r.text())}</pre>` : '<p class="m">Not run yet. This optional lab needs Python: double-click pc\\lab\\setup_lab.bat once (see pc/lab/README.txt). After that it runs here once a day by itself.</p>'; }
     else if (rt === 'files') { const fl = await (await fetch('/api/files')).json(); h += `<table><tr><th>File</th><th>Size</th><th>Updated</th></tr>${fl.map((f) => `<tr><td><a href="/api/file?name=${encodeURIComponent(f.name)}">${esc(f.name)}</a></td><td>${f.kb} KB</td><td>${esc(f.modified.slice(0, 16).replace('T', ' '))}</td></tr>`).join('')}</table><p class="m">Folder: ${esc(ov && ov.dataDir)}. Or use “Download all records” to get everything in one .txt. Files in archive/ are older records compressed to save space (.txt.gz – open with 7-Zip or any unzip tool).</p>`; }
     else { const t = await (await fetch(`/api/text?name=${file}&n=300`)).text(); h += rt === 'journal' ? `<pre>${esc(t.trim().split('\n').reverse().join('\n'))}</pre>` : tsvTable(t, true); }
   } catch (e) { h += '<p class="m">Not available yet.</p>'; }

@@ -1,4 +1,4 @@
 moli-data/
 handoff/*.zip
-pc/lab/.venv/
+pc/lab/.venv
 __pycache__/
