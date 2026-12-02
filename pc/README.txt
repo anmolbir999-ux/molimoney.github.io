@@ -42,7 +42,15 @@ WHAT IT DOES
 - SPEED: training uses several CPU threads at once (an i5 10th gen with 8 threads gets 3 training threads; the main
   thread keeps live trading and the page responsive). MOLI_WORKERS=n to change. The trader itself stays on the CPU –
   its calculations are small and sequential. The graphics card is used by the OPTIONAL research lab (pc/lab/, Python):
-  machine-learning models, and only if a benchmark on your PC shows it is really faster. See pc/lab/README.txt.
+  a GRU sequence network and XGBoost, and only if a benchmark on your PC shows it is really faster. See pc/lab/README.txt.
+- YOUR WORK COMES FIRST (System tab -> resource profile): Balanced (default) runs 2 training threads, drops to 1 when
+  other programs use over 50% of the CPU and waits above 80%; Low resource runs 1 thread and waits when you use the PC;
+  Performance uses every training thread. The research lab only starts when the PC is idle enough. The page and live
+  market checks are never slowed down.
+- PAGE TABS: Overview (health, mode, accuracy, trades, largest fall, best/worst market) · Markets · Intelligence (regimes,
+  model comparison, calibration, drift alerts, mistakes, suggested improvements, tested rule versions) · Reports (daily,
+  weekly, monthly review + month-by-month comparison) · Long-term · System (CPU, RAM, GPU, disk, background work,
+  profile) · Records. Reviews are also written as review_daily.txt / review_weekly.txt / review_monthly.txt.
 - ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
 

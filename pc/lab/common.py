@@ -33,6 +33,22 @@ def write_text(name: str, text: str, to_records: bool = False) -> Path:
     return p
 
 
+# ── one copy at a time (the trader may start a lab script while you run one by hand) ────────────────────────────────
+def single_instance(name: str, max_hours: float = 3.0) -> bool:
+    """Take moli-data/lab/.<name>.lock; False if another copy holds a fresh one (older than max_hours = crashed, take it)."""
+    import atexit
+    import time as _t
+    lock = LAB / f".{name}.lock"
+    try:
+        if _t.time() - lock.stat().st_mtime < max_hours * 3600:
+            return False
+    except FileNotFoundError:
+        pass
+    lock.write_text(str(os.getpid()))
+    atexit.register(lambda: lock.unlink(missing_ok=True))
+    return True
+
+
 # ── compute device (decided by gpu_bench.py, CPU unless the GPU was measurably faster) ─────────────────────────────
 def compute() -> dict:
     try:
