@@ -298,7 +298,9 @@ async function dailyCycle(m) {
     journal(`${m.name}: restarting the paper accounts with ${capOf(m).toLocaleString('en')} ${m.ccy} (≈ US$100,000) instead of ${(S.capital || CAPITAL).toLocaleString('en')}`);
     S.brain = null; S.cone = null; S.idx0 = null; S.hold = null;
   }
-  S.capital = capOf(m);
+  // returns are measured against the money each account actually started with (accounts kept because they had live trades
+  // still run on their old amount – dividing by the new amount showed India −88% and USA +900%)
+  S.capital = (S.cone && S.cone.capital) || (S.brain && S.brain.cfg && S.brain.cfg.capital) || capOf(m);
   if (!S.brain) S.brain = E.newState({ tickers: syms, capital: capOf(m), stopAtr: 3, riskPct: 0, slippage: 0.05, warmYears: 2 }, localDate(Date.now(), 0));
   S.brain.cfg.tickers = S.brain.cfg.tickers.filter((s) => data[s]);
   E.run(S.brain, data, idx, Date.now());
@@ -350,9 +352,9 @@ async function dailyCycle(m) {
   // benchmark account: every stock bought equally at the first close here and simply held
   if (!S.hold) S.hold = { start: last, p0: Object.fromEntries(syms.map((s) => [s, data[s].bars.c[data[s].bars.c.length - 1]])) };
   const hk = Object.keys(S.hold.p0).filter((s) => data[s]), holdNow = hk.length ? hk.reduce((x, s) => x + data[s].bars.c[data[s].bars.c.length - 1] / S.hold.p0[s], 0) / hk.length : 1;
-  const CAP = capOf(m), bv = S.brain.equity.length ? S.brain.equity[S.brain.equity.length - 1][1] : CAP, cv = coneValue(S.cone, priceOf), iv = idx.bars.c[idx.bars.c.length - 1];
+  const CAP = S.capital, BCAP = S.brain.invested || CAP, bv = S.brain.equity.length ? S.brain.equity[S.brain.equity.length - 1][1] : CAP, cv = coneValue(S.cone, priceOf), iv = idx.bars.c[idx.bars.c.length - 1];
   S.idx0 = S.idx0 || iv;
-  rec('equity', [last, m.id, bv, cv, iv, (bv / CAP - 1) * 100, (cv / CAP - 1) * 100, (iv / S.idx0 - 1) * 100, (holdNow - 1) * 100]);
+  rec('equity', [last, m.id, bv, cv, iv, (bv / BCAP - 1) * 100, (cv / CAP - 1) * 100, (iv / S.idx0 - 1) * 100, (holdNow - 1) * 100]);
   // chart data for the web page: last 80 sessions + the newest prediction (cone, call, trend) per stock, in real prices
   S.charts = {};
   for (const s of syms) {
@@ -361,11 +363,11 @@ async function dailyCycle(m) {
       p: P ? { lo: P.proj.loPath.map((v) => r2(v / f)), hi: P.proj.hiPath.map((v) => r2(v / f)), mid: P.proj.path.map((v) => r2(v / f)), slope: P.proj.slopePct, call: P.call && P.call.call, score: P.call && P.call.score,
         parts: P.call ? P.call.parts.filter((x) => x[1]).map((x) => x[0]) : [], trend: P.trend && P.trend.now, tAge: P.trend && P.trend.age, tUp: P.trend && P.trend.pUp, lean: P.outlook.lean } : null };
   }
-  S.summary = { capital: CAP, hold: (holdNow - 1) * 100, holdSince: S.hold.start, last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
+  S.summary = { capital: CAP, brainCap: BCAP, hold: (holdNow - 1) * 100, holdSince: S.hold.start, last, brain: bv, cone: cv, idx: iv, idx0: S.idx0, holding: Object.keys(S.cone.pos).length, brainHolding: Object.values(S.brain.tickers).filter((t) => t.live.qty > 0).length };
   S.lastDaily = last;
   save(`${m.id}.json`, trimState(S)); saveShared();
   const orders = Object.entries(S.cone.pending).map(([s, o]) => `${o.side === 'BUY' ? 'buy' : 'sell'} ${s}`);
-  journal(`${m.name}: closed ${last}. Brain account ${pct((bv / CAP - 1) * 100)}, cone account ${pct((cv / CAP - 1) * 100)}, index ${pct((iv / S.idx0 - 1) * 100)} since start. ${orders.length ? 'Next open: ' + orders.join(', ') + '.' : 'No new cone orders.'}${missing.length ? ` (no data: ${missing.join(', ')})` : ''} [${Math.round((Date.now() - t0) / 1000)}s]`);
+  journal(`${m.name}: closed ${last}. Brain account ${pct((bv / BCAP - 1) * 100)}, cone account ${pct((cv / CAP - 1) * 100)}, index ${pct((iv / S.idx0 - 1) * 100)} since start. ${orders.length ? 'Next open: ' + orders.join(', ') + '.' : 'No new cone orders.'}${missing.length ? ` (no data: ${missing.join(', ')})` : ''} [${Math.round((Date.now() - t0) / 1000)}s]`);
 }
 // training writes a SAMPLE of its lines (default 10%, MOLI_TRAIN_SAMPLE=1 for all) – the full picture is in
 // training_runs.txt and training_summary.txt, built from every trade and prediction. Live records are always complete.
@@ -490,10 +492,36 @@ function startPool() {
   }
   journal(`Training uses ${POOL} CPU threads in parallel (MOLI_WORKERS to change)`);
 }
-/** Give every idle thread a job (a different market each); resolves when ANY job finishes. */
+// ------------------------------------------------------------------ Part G: resource manager
+// Your work comes first. Every 15 s the governor measures how much CPU OTHER programs use (whole PC minus this program)
+// and how much RAM is free, then decides how many training threads may run and whether the research lab may start.
+// Three profiles (chosen on the System tab, saved in settings.json). Interactive work (the page, live market checks) is
+// never throttled – only training on the past and the lab, which can always wait.
+const PROFILES = {
+  performance: { label: 'Performance', workers: POOL, slowAt: 90, stopAt: 101, minFreeGb: 0.5, labThreads: 4, labIdleBelow: 101, why: 'all training threads, the lab whenever it is due' },
+  balanced: { label: 'Balanced', workers: Math.min(2, POOL), slowAt: 50, stopAt: 80, minFreeGb: 1.5, labThreads: 2, labIdleBelow: 40, why: 'fewer threads when you are busy, the lab only when the PC is fairly idle' },
+  low: { label: 'Low resource', workers: 1, slowAt: 20, stopAt: 40, minFreeGb: 3, labThreads: 1, labIdleBelow: 15, why: 'one thread, paused while you use the PC, the lab only when it is idle' },
+};
+let PROFILE = PROFILES[readSettings().profile] ? readSettings().profile : 'balanced';
+const gov = { sampler: require('./monitor.js').makeSampler(), at: 0, other: 0, freeGb: null, limit: 1, why: '' };
+/** How many training threads may run now (0 = wait). Measured at most every 15 s. */
+function governor() {
+  if (Date.now() - gov.at < 15e3) return gov.limit;
+  gov.at = Date.now();
+  const x = gov.sampler(); if (!x) return gov.limit;
+  gov.other = gov.other ? gov.other * 0.6 + x.other * 0.4 : x.other; gov.freeGb = x.freeGb; // smoothed over ~1 minute
+  const P = PROFILES[PROFILE], max = Math.max(1, Math.min(P.workers, pool.workers.length || 1) - (ctl.labRunning && PROFILE !== 'performance' ? 1 : 0));
+  if (x.freeGb < P.minFreeGb) { gov.limit = 0; gov.why = `only ${x.freeGb.toFixed(1)} GB RAM free`; }
+  else if (gov.other >= P.stopAt) { gov.limit = 0; gov.why = `other programs use ${gov.other.toFixed(0)}% CPU`; }
+  else if (gov.other >= P.slowAt) { gov.limit = 1; gov.why = `other programs use ${gov.other.toFixed(0)}% CPU – 1 thread`; }
+  else { gov.limit = max; gov.why = ''; }
+  return gov.limit;
+}
+/** Give idle threads a job (a different market each), up to what the governor allows; resolves when ANY job finishes. */
 function poolStep() {
-  const jobs = [];
+  const jobs = [], limit = governor();
   for (const w of pool.workers) {
+    if (pool.busy.size >= limit) break;
     if (pool.busy.has(w) || !MARKETS.length) continue;
     pool.busy.add(w);
     const m = MARKETS[trainTurn++ % MARKETS.length], run = nextRun();
@@ -566,7 +594,7 @@ function report() {
   for (const m of MARKETS) {
     const S = load(`${m.id}.json`, null), s = S && S.summary, l = stats.live[m.id] || {};
     if (!s) { L.push(`${m.id}\t(not started yet)`); continue; }
-    L.push([m.id, s.last, pct((s.brain / (s.capital || CAPITAL) - 1) * 100), pct((s.cone / (s.capital || CAPITAL) - 1) * 100), pct(s.hold), pct((s.idx / s.idx0 - 1) * 100), `${l.brainN || 0} (${f(l.brainWins, l.brainN)})`, `${l.coneN || 0} (${f(l.coneWins, l.coneN)})`, s.holding].join('\t'));
+    L.push([m.id, s.last, pct((s.brain / (s.brainCap || s.capital || CAPITAL) - 1) * 100), pct((s.cone / (s.capital || CAPITAL) - 1) * 100), pct(s.hold), pct((s.idx / s.idx0 - 1) * 100), `${l.brainN || 0} (${f(l.brainWins, l.brainN)})`, `${l.coneN || 0} (${f(l.coneWins, l.coneN)})`, s.holding].join('\t'));
   }
   const predBlock = (title, key) => {
     L.push('', title, ['market', 'scored', 'cone held at day 10 (want ~90%)', 'avg days inside cone /10', 'Buy calls right', 'Sell calls right', 'price rose (base rate)'].join('\t'));
@@ -596,14 +624,16 @@ const LAB_JOBS = [{ script: 'intelligence.py', key: 'intelAt', every: 864e5, lab
 function runLabJobs() {
   const py = path.join(__dirname, 'lab', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   if (ctl.labRunning || !fs.existsSync(py)) return;
+  const P = PROFILES[PROFILE]; governor();
+  if (gov.other >= P.labIdleBelow || (gov.freeGb != null && gov.freeGb < P.minFreeGb + 1)) return; // heavy research only when the PC is idle enough
   const J = LAB_JOBS.find((j) => !stats[j.key] || Date.now() - Date.parse(stats[j.key]) > j.every); if (!J) return;
   stats[J.key] = new Date().toISOString(); saveShared(); ctl.labRunning = J.script;
-  const th = process.env.MOLI_LAB_THREADS || '2';
+  const th = process.env.MOLI_LAB_THREADS || String(P.labThreads);
   const cp = require('child_process').spawn(py, [path.join(__dirname, 'lab', J.script)], { cwd: path.join(__dirname, 'lab'), stdio: 'ignore', windowsHide: true,
     env: { ...process.env, MOLI_DATA: DATA, MOLI_LAB_THREADS: th, OMP_NUM_THREADS: th } });
   try { os.setPriority(cp.pid, os.constants.priority.PRIORITY_LOW); } catch (e) { /* not allowed – runs at normal priority */ }
   cp.on('error', (e) => { ctl.labRunning = false; oops(J.label, e); });
-  cp.on('exit', (code) => { ctl.labRunning = false; if (code === 0) journal(`${J.label} updated – see ${J.file} or Records → ${J.tab}`); else oops(J.label, new Error(`exited with code ${code}`)); });
+  cp.on('exit', (code) => { ctl.labRunning = false; if (code === 0) journal(`${J.label} updated – see ${J.file} or Records → ${J.tab}`); else if (code === 4) journal(`${J.label}: another copy was already running – skipped`); else oops(J.label, new Error(`exited with code ${code}`)); });
 }
 
 async function runLongTerm() {
@@ -636,7 +666,16 @@ function startServer() {
   const srv = http.createServer((req, res) => {
     try {
       const u = new URL(req.url, 'http://x');
+      // only this page may change settings: a website open in another tab must not be able to pause or reconfigure the trainer
+      if (req.method === 'POST' && req.headers.origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.origin)) return send(res, 403, { error: 'forbidden origin' });
       if (u.pathname === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8'), 'text/html');
+      if (u.pathname === '/api/hw') { // Part J/G: measured only when the System tab asks
+        return send(res, 200, { ...require('./monitor.js').sample(DATA), profile: PROFILE, profiles: Object.fromEntries(Object.entries(PROFILES).map(([k, v]) => [k, { label: v.label, why: v.why }])),
+          governor: { otherCpu: gov.other, limit: gov.limit, why: gov.why }, tasks: { now: ctl.busy, trainingThreads: POOL > 1 ? pool.workers.length : 1, trainingBusy: POOL > 1 ? pool.busy.size : (ctl.training ? 1 : 0), lab: ctl.labRunning || null, paused: ctl.paused, training: ctl.training } });
+      }
+      if (u.pathname === '/api/dash') return send(res, 200, dashData());
+      if (u.pathname === '/api/review') { const p = u.searchParams.get('p'); if (!['daily', 'weekly', 'monthly'].includes(p)) return send(res, 404, { error: 'p = daily | weekly | monthly' });
+        try { return send(res, 200, fs.readFileSync(path.join(DATA, `review_${p}.txt`), 'utf8'), 'text/plain'); } catch (e) { return send(res, 200, 'Not written yet – reviews are rebuilt every hour.', 'text/plain'); } }
       if (u.pathname === '/api/overview') {
         const chosen = new Set(MARKETS.map((m) => m.id));
         return send(res, 200, { started: stats.started, now: new Date().toISOString(), trainingRuns: stats.training.runs, skipped: Object.keys(learn.blocked).length, ctl, dataDir: DATA,
@@ -682,6 +721,7 @@ function startServer() {
           else if (a === 'train-off') { ctl.training = false; writeSettings({ training: false }); journal('Training on the past switched off from the web page.'); }
           else if (a === 'train-on') { ctl.training = true; writeSettings({ training: true }); journal('Training on the past switched on from the web page.'); }
           else if (a === 'check') { ctl.checkNow = true; journal('Market check requested from the web page.'); }
+          else if (typeof a === 'string' && a.startsWith('profile:') && PROFILES[a.slice(8)]) { PROFILE = a.slice(8); gov.at = 0; writeSettings({ profile: PROFILE }); journal(`Resource profile: ${PROFILES[PROFILE].label} – ${PROFILES[PROFILE].why}.`); }
           else return send(res, 400, { error: 'unknown action' });
           send(res, 200, { ok: true, ctl });
         } catch (e) { send(res, 400, { error: e.message }); } });
@@ -707,6 +747,26 @@ function startServer() {
 
 // ------------------------------------------------------------------ main loop
 let stopping = false;
+/** Part J: everything the dashboard needs in one small, cached answer (the heavy work was done by review.js and the lab). */
+let dashCache = { at: 0, v: null };
+function dashData() {
+  if (Date.now() - dashCache.at < 60e3 && dashCache.v) return dashCache.v;
+  const rj = (f) => { try { return JSON.parse(fs.readFileSync(path.join(DATA, f), 'utf8')); } catch (e) { return null; } };
+  const day = new Date(Date.now() - 864e5).toISOString().replace('T', ' ').slice(0, 19);
+  let errors24 = 0; try { errors24 = fs.readFileSync(path.join(DATA, FILES.errors[0]), 'utf8').split('\n').filter((l) => l.slice(0, 19) >= day && /^\d{4}-/.test(l)).length; } catch (e) { /* none */ }
+  const reg = rj('lab/model_registry.json'), rv = rj('lab/rule_versions.json'), lastModel = reg && reg.length ? reg[reg.length - 1] : null;
+  dashCache = { at: Date.now(), v: {
+    health: { errors24, level: errors24 > 20 ? 'problems' : errors24 > 3 ? 'warnings' : 'ok', started: stats.started, nextCheck: ctl.nextCheck },
+    mode: ctl.paused ? 'paused' : ctl.training ? 'trading + training on the past' : 'trading only', profile: PROFILES[PROFILE].label,
+    markets: MARKETS.length, labInstalled: fs.existsSync(path.join(__dirname, 'lab', '.venv')),
+    reviews: reviews || rj('lab/reviews.json'), intel: rj('lab/intelligence.json'), compute: rj('lab/compute.json'),
+    model: lastModel && { version: lastModel.version, time: lastModel.time, chosen: lastModel.chosen, kept: lastModel.ensemble_kept, useful: lastModel.useful,
+      folds: lastModel.folds.map((f) => ({ year: f.year, scores: Object.fromEntries(Object.entries(f.scores).map(([k, s]) => [k, { auc: s.auc, skill: s.skill }])) })) },
+    rules: rv && { production: rv.production, versions: rv.versions.slice(-20).map((v) => ({ id: v.id, created: v.created, change: v.change, decision: v.decision, reason: v.reason, results: v.results })) },
+  } };
+  return dashCache.v;
+}
+let reviews = null; // Part I: daily/weekly/monthly reviews (review.js), rebuilt hourly
 const ctl = { paused: !!readSettings().paused, training: readSettings().training !== false, checkNow: false, busy: 'starting', nextCheck: null };
 async function nap(ms) { const end = Date.now() + ms; while (Date.now() < end && !stopping && !ctl.checkNow) await sleep(1000); }
 process.on('SIGINT', () => { if (stopping) process.exit(0); stopping = true; journal('Stopping after the current step (Ctrl+C again to quit now)…'); });
@@ -761,7 +821,7 @@ async function main() {
   do {
     const until = Date.now() + LOOP_MIN * 60e3; ctl.checkNow = false; ctl.nextCheck = new Date(until).toISOString();
     if (!ctl.paused) await pass();
-    if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } }
+    if (Date.now() - lastReport > 3600e3 || cmd === 'once') { try { report(); lastReport = Date.now(); } catch (e) { oops('report', e); } try { reviews = require('./review.js').writeReviews(DATA, MARKETS); } catch (e) { oops('reviews', e); } }
     if (!ctl.paused && (!stats.labAt || Date.now() - Date.parse(stats.labAt) > 864e5)) { try { await runLongTerm(); } catch (e) { oops('long-term lab', e); } }
     if (!ctl.paused && cmd !== 'once') { try { runLabJobs(); } catch (e) { oops('research lab', e); } }
     // spare time until the next market check → train on the past (Pause / Training off / Check now from the web page)
@@ -770,9 +830,10 @@ async function main() {
       if (ctl.paused) { ctl.busy = 'Paused'; await nap(3000); continue; }
       if (!ctl.training) { ctl.busy = 'Waiting for the next market check (training off)'; await nap(5000); continue; }
       ctl.busy = 'Training on the past'; let ran = false;
+      if (governor() === 0 && !(pool.workers.length && pool.busy.size)) { ctl.busy = `Training waits – ${gov.why} (${PROFILES[PROFILE].label} mode)`; await nap(15000); continue; }
       if (pool.workers.length) { // parallel: keep every thread busy, wake up whenever one finishes (or after 5 s to check controls)
         inflight.push(...poolStep());
-        ctl.busy = `Training on the past (${pool.busy.size} threads)`;
+        ctl.busy = `Training on the past (${pool.busy.size} thread${pool.busy.size === 1 ? '' : 's'}${gov.why ? ' – ' + gov.why : ''})`;
         const done = await Promise.race([Promise.race(inflight.map((p) => p.then((r) => ({ r, p })))), sleep(5000).then(() => null)]);
         if (done) { inflight = inflight.filter((p) => p !== done.p); ran = true; } else ran = true;
       } else {

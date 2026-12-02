@@ -29,21 +29,25 @@ def time_xgb(X, y, device: str) -> float:
 
 
 def time_torch(X, y, device: str) -> float:
+    """One training pass of the lab's GRU sequence model (deep.py) – the workload the GPU is meant for."""
     import torch
+    from deep import SEQ, _net
     torch.set_num_threads(THREADS)
-    Xt, yt = torch.tensor(X, dtype=torch.float32, device=device), torch.tensor(y, dtype=torch.float32, device=device)
-    net = torch.nn.Sequential(torch.nn.Linear(X.shape[1], 64), torch.nn.ReLU(), torch.nn.Linear(64, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1)).to(device)
-    opt = torch.optim.Adam(net.parameters(), 1e-3)
+    n = min(len(X), 200_000 if device == "cuda" else 50_000)
+    S = np.random.default_rng(2).standard_normal((n, SEQ)).astype("float32")
+    net = _net(X.shape[1]).to(device)
+    opt = torch.optim.Adam(net.parameters(), 2e-3)
     loss = torch.nn.BCEWithLogitsLoss()
+    Xt, yt = X[:n].astype("float32"), y[:n].astype("float32")
     t = time.perf_counter()
-    for _ in range(5):
-        for i in range(0, len(Xt), 4096):
-            opt.zero_grad()
-            loss(net(Xt[i:i + 4096]).squeeze(1), yt[i:i + 4096]).backward()
-            opt.step()
+    for i in range(0, n, 2048):
+        opt.zero_grad()
+        loss(net(torch.from_numpy(S[i:i + 2048]).to(device), torch.from_numpy(np.nan_to_num(Xt[i:i + 2048])).to(device)),
+             torch.from_numpy(yt[i:i + 2048]).to(device)).backward()
+        opt.step()
     if device == "cuda":
         torch.cuda.synchronize()
-    return time.perf_counter() - t
+    return (time.perf_counter() - t) / n * 100_000  # seconds per 100,000 sequences
 
 
 def main() -> dict:
@@ -76,14 +80,19 @@ def main() -> dict:
                 rows.append(f"  XGBoost on GPU failed at {n:,} rows: {str(e).splitlines()[0][:160]}")
         res["xgboost"][n] = {"cpu_s": round(cpu, 2), "gpu_s": round(gpu, 2) if gpu else None}
         rows.append(f"  XGBoost, {n:>9,} rows: CPU {cpu:6.1f}s · GPU " + (f"{gpu:6.1f}s ({cpu / gpu:.1f}× faster)" if gpu else "not available"))
-        if torch_gpu or (check.get("torch") or {}).get("installed"):
-            try:
-                tc = time_torch(X[idx], y[idx], "cpu")
-                tg = time_torch(X[idx], y[idx], "cuda") if torch_gpu else None
-                res["torch"][n] = {"cpu_s": round(tc, 2), "gpu_s": round(tg, 2) if tg else None}
-                rows.append(f"  PyTorch,  {n:>9,} rows: CPU {tc:6.1f}s · GPU " + (f"{tg:6.1f}s ({tc / tg:.1f}× faster)" if tg else "not available"))
-            except Exception as e:
-                rows.append(f"  PyTorch test failed: {str(e).splitlines()[0][:160]}")
+    if torch_gpu or (check.get("torch") or {}).get("installed"):
+        try:
+            tc = time_torch(X, y, "cpu")
+            tg = None
+            if torch_gpu:
+                try:
+                    tg = time_torch(X, y, "cuda")
+                except Exception as e:
+                    rows.append(f"  GRU on GPU failed: {str(e).splitlines()[0][:160]}")
+            res["torch"][sizes[-1]] = {"cpu_s": round(tc, 2), "gpu_s": round(tg, 2) if tg else None}
+            rows.append(f"  GRU sequence net, per 100,000 sequences: CPU {tc:6.1f}s · GPU " + (f"{tg:6.1f}s ({tc / tg:.1f}× faster)" if tg else "not available"))
+        except Exception as e:
+            rows.append(f"  PyTorch test failed: {str(e).splitlines()[0][:160]}")
     big = res["xgboost"][sizes[-1]]
     use_xgb_gpu = bool(big["gpu_s"]) and big["cpu_s"] / big["gpu_s"] >= SPEEDUP_NEEDED
     tb = res["torch"].get(sizes[-1]) or {}

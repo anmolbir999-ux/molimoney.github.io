@@ -43,6 +43,9 @@
   details summary { cursor:pointer; color:var(--muted); font-size:14px; margin:6px 0; }
   .subtabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; } .subtabs a { border:1px solid var(--line); border-radius:99px; padding:4px 12px; font-size:13px; color:var(--muted); cursor:pointer; text-decoration:none; }
   .subtabs a.on { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px; margin-bottom:12px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px 12px; } .tile b { display:block; font-size:18px; margin-top:2px; } .tile .m { font-size:12px; }
+  .meter { height:6px; border-radius:3px; background:var(--line); margin-top:6px; overflow:hidden; } .meter i { display:block; height:100%; background:var(--sage); } .meter i.hi { background:var(--clay); }
   .two { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:12px; }
   svg text { font-family:system-ui, sans-serif; }
 </style>
@@ -59,9 +62,12 @@
     <a href="/api/bundle" class="btnlink">⬇ Download all records (.txt)</a>
   </div>
   <nav class="tabs" id="tabs">
-    <a data-t="overview" class="on">Overview</a><a data-t="markets">Markets</a><a data-t="longterm">Long-term</a><a data-t="records">Records</a>
+    <a data-t="overview" class="on">Overview</a><a data-t="markets">Markets</a><a data-t="intel">Intelligence</a><a data-t="reports">Reports</a><a data-t="longterm">Long-term</a><a data-t="system">System</a><a data-t="records">Records</a>
   </nav>
-  <section id="tab_overview"><div id="overview">Loading…</div></section>
+  <section id="tab_overview"><div id="health"></div><div id="overview">Loading…</div></section>
+  <section id="tab_intel" hidden><div id="intel">Loading…</div></section>
+  <section id="tab_reports" hidden><div id="reports">Loading…</div></section>
+  <section id="tab_system" hidden><div id="system">Loading…</div></section>
   <section id="tab_markets" hidden>
   <details class="card"><summary>Choose countries (top 25 stocks each)</summary>
     <div class="chips" id="countries" style="margin-top:10px"></div>
@@ -175,10 +181,124 @@ function tsvTable(text, newestFirst) {
   return `<div class="scroll"><table><tr>${head.map((h) => `<th>${esc(h.replace(/_/g, ' '))}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>`;
 }
 let tabSeq = 0;
+
+// ── Part J dashboard: small, precomputed answers (/api/dash cached 60 s; /api/hw measured only while System is open) ──
+let dash = null, dashAt = 0;
+async function getDash() { if (!dash || Date.now() - dashAt > 60e3) { try { dash = await (await fetch('/api/dash')).json(); dashAt = Date.now(); } catch (e) { /* keep old */ } } return dash; }
+const tile = (label, value, note, c = '') => `<div class="tile"><span class="m">${esc(label)}</span><b class="${c}">${value}</b>${note ? `<span class="m">${note}</span>` : ''}</div>`;
+const meter = (p) => `<div class="meter"><i class="${p > 80 ? 'hi' : ''}" style="width:${Math.max(0, Math.min(100, p || 0)).toFixed(0)}%"></i></div>`;
+const f0 = (x, u = '%') => (x == null || !isFinite(x) ? '–' : `${(+x).toFixed(0)}${u}`);
+
+/** Overview tiles: health, mode, markets, paper trading, accuracy, P&L, drawdown, best/worst (weekly review). */
+async function renderHealth() {
+  const d = await getDash(); if (!d || tab !== 'overview') return;
+  const w = (d.reviews || {}).weekly || {}, mk = Object.entries(w.markets || {}), cur = (w.model || {}).cur || {};
+  const dd = mk.length ? Math.min(...mk.map(([, v]) => v.ddCone)) : null, open = (ov && ov.markets || []).filter((m) => m.chosen && m.status && m.status.open).length;
+  const hc = d.health.level === 'ok' ? 'pos' : 'neg';
+  $('health').innerHTML = `<div class="tiles">${[
+    tile('System health', d.health.level === 'ok' ? 'OK' : d.health.level, `${d.health.errors24} errors in 24 h`, hc),
+    tile('Operating mode', esc(d.mode), d.profile ? `profile: ${esc(d.profile)}` : ''),
+    tile('Markets monitored', d.markets, `${open} open now`),
+    tile('Paper trading', ov && ov.ctl.paused ? 'paused' : 'running', 'no real money'),
+    tile('Buy calls right (7 d)', f0(cur.buyRight != null ? cur.buyRight * 100 : null), `base rate ${f0(cur.base != null ? cur.base * 100 : null)}`),
+    tile('Trades closed (7 d)', w.total == null ? '–' : w.total, w.total ? `${w.profitable} won · ${w.unprofitable} lost` : ''),
+    tile('Largest fall (cone)', dd == null ? '–' : pct(dd), 'from a peak, since start', dd < -10 ? 'neg' : ''),
+    tile('Best / worst (7 d)', w.best ? esc(w.best) : '–', w.worst ? `worst: ${esc(w.worst)}` : ''),
+  ].join('')}</div>`;
+}
+
+/** Predicted vs observed: dots on a diagonal = honest probabilities. bins = [[said, happened, n], …] (0–1). */
+function calibChart(bins) {
+  const W = 300, H = 220, P = 34, all = bins.flatMap((b) => [b[0], b[1]]), lo = Math.max(0, Math.min(...all) - 0.05), hi = Math.min(1, Math.max(...all) + 0.05);
+  const X = (v) => P + ((v - lo) / (hi - lo)) * (W - P - 8), Y = (v) => H - 24 - ((v - lo) / (hi - lo)) * (H - 34);
+  let g = `<line x1="${X(lo)}" y1="${Y(lo)}" x2="${X(hi)}" y2="${Y(hi)}" stroke="var(--line)" stroke-dasharray="4 3"/>`;
+  g += `<text x="${W / 2}" y="${H - 4}" font-size="10" text-anchor="middle" fill="var(--muted)">model said (${(lo * 100).toFixed(0)}–${(hi * 100).toFixed(0)}%)</text><text x="10" y="${H / 2}" font-size="10" fill="var(--muted)" transform="rotate(-90 10 ${H / 2})" text-anchor="middle">happened</text>`;
+  for (const b of bins) g += `<circle cx="${X(b[0]).toFixed(1)}" cy="${Y(b[1]).toFixed(1)}" r="4" fill="var(--ochre)"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="max-width:360px">${g}</svg>`;
+}
+
+/** Intelligence tab: regimes, model comparison, calibration, drift, learning (mistakes, ideas, rule versions). */
+async function renderIntel() {
+  const el = $('intel'); if (el.dataset.at && Date.now() - el.dataset.at < 300e3) return; // redraw at most every 5 min
+  const d = await getDash(); if (!d) return; el.dataset.at = Date.now();
+  if (!d.labInstalled && !d.intel) { el.innerHTML = '<div class="card"><p class="verdict">The research lab is not installed yet.</p><p class="explain">It is optional and needs Python 3.10+: double-click <b>pc\\lab\\setup_lab.bat</b> once. It then checks your graphics card, and the trader runs the lab once a day by itself at low priority. Until then, the <b>Reports</b> tab already covers trades, mistakes and accuracy.</p></div>' + learningCards(d); return; }
+  const I = d.intel || {}, M = d.model;
+  let h = '<div class="two">';
+  const rg = Object.entries(I.regimes_today || {});
+  h += `<div class="card"><b>Market regimes today</b><p class="explain">Trend (vs the 200-day average) / volatility (vs its own history).</p>${rg.length ? `<table><tr><th>Market</th><th>Regime</th><th>Volatility</th><th>Below 1-yr high</th></tr>${rg.map(([m, r]) => `<tr><td>${esc(m)}</td><td><span class="pill ${/^up/.test(r.regime) ? 'up' : /^down/.test(r.regime) ? 'down' : ''}">${esc(r.regime || '?')}</span></td><td>${f0(r.vol_pct * 100)}/yr</td><td>${pct(r.below_1y_high * 100)}</td></tr>`).join('')}</table>` : '<p class="m">Not run yet.</p>'}</div>`;
+  if (M) {
+    const last = M.folds[M.folds.length - 1], names = Object.keys(last.scores).filter((k) => k !== 'base rate only');
+    h += `<div class="card"><b>Model comparison (${esc(last.year)}, never used to choose)</b><p class="explain">Ranking ability: 0 = coin flip (AUC 0.5). ${M.useful ? 'Some skill – still research only.' : '<b>No reliable skill</b> – nothing here is good enough to trade on.'} Ensemble ${M.kept ? 'kept' : 'rejected'}. Highlighted: the model chosen on the earlier years.</p>
+      ${hbars(names.map((k) => ({ label: k.replace(' (baseline)', '').replace('hist gradient boosting', 'hist GB').replace('ENSEMBLE (average)', 'ensemble'), bars: [{ v: (last.scores[k].auc - 0.5) * 100, color: k === M.chosen ? COL.cone : COL.brain }] })), ' pts')}</div>`;
+  }
+  const cal = I.calibration || {}, ck = M && cal[M.chosen] ? M.chosen : Object.keys(cal)[0];
+  if (ck && cal[ck].bins) h += `<div class="card"><b>Prediction confidence calibration</b><p class="explain">${esc(ck)}: dots on the dashed line = honest probabilities. ECE ${(cal[ck].ece * 100).toFixed(1)} points. All its predictions sit in a narrow band – it can barely tell stocks apart.</p>${calibChart(cal[ck].bins)}${I.cone_inside != null ? `<p class="explain">Price cone held after 10 sessions: ${f0(I.cone_inside * 100)} (target ~90%).</p>` : ''}</div>`;
+  const dr = Object.entries(I.drift_psi || {});
+  if (dr.length) { const big = dr.filter(([, v]) => v > 0.25), some = dr.filter(([, v]) => v > 0.1 && v <= 0.25);
+    h += `<div class="card"><b>Concept drift alerts</b><p class="explain">Last 60 days vs the year before (PSI: &gt; 0.1 some shift, &gt; 0.25 big).</p>${big.length || some.length ? '' : '<p class="pos">No alerts – recent markets look like the training data.</p>'}${hbars(dr.map(([k, v]) => ({ label: k, bars: [{ v, color: v > 0.25 ? COL.clay : v > 0.1 ? COL.cone : COL.hold }] })), '')}</div>`; }
+  h += '</div>' + learningCards(d);
+  el.innerHTML = h;
+}
+const SHORT = { 'Signal without volume confirmation': 'No volume', 'Buying while the whole market is in a downtrend': 'Market falling',
+  'Buying a stock in its own long-term downtrend': 'Below 200-day', 'Chasing a stretched price': 'Stretched price', 'Entering in a turbulent, high-volatility phase': 'Turbulent',
+  'No warning sign – a normal losing trade': 'No warning sign' };
+function learningCards(d) {
+  const w = (d.reviews || {}).monthly || {}, R = d.rules;
+  const mis = Object.entries(w.mistakes || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  let h = '<h2>Learning</h2><div class="two">';
+  h += `<div class="card"><b>Mistake categories (30 days)</b><p class="explain">Warning signs present when losing trades were bought.</p>${mis.length ? hbars(mis.map(([k, n]) => ({ label: SHORT[k] || (k.length > 18 ? k.slice(0, 17) + '…' : k), bars: [{ v: n, color: COL.clay }] })), '') : '<p class="m">No losing trades with a diagnosis yet.</p>'}
+    ${(w.recurring || []).length ? `<p class="explain"><b>Recurring:</b> ${(w.recurring || []).slice(0, 5).map(([k, n]) => `${esc(k)} (${n}×)`).join(' · ')}</p>` : ''}</div>`;
+  h += `<div class="card"><b>Suggested improvements</b>${(w.suggestions || []).map((s) => `<p class="explain">• ${esc(s)}</p>`).join('') || '<p class="m">After the first review.</p>'}</div>`;
+  h += '</div>';
+  h += `<div class="card"><b>Rule versions tested by the learning cycle</b><p class="explain">Accepted only if better on development AND unseen past windows. Never applied by itself.</p>${R && R.versions.length ? `<div class="scroll"><table><tr><th>Version</th><th>Change</th><th>Decision</th><th>Unseen gain</th><th>Why</th></tr>${R.versions.slice().reverse().map((v) => `<tr><td>${esc(v.id)}</td><td>${esc(JSON.stringify(v.change))}</td><td><span class="pill ${v.decision === 'accepted' ? 'up' : 'down'}">${esc(v.decision)}</span></td><td>${v.results && v.results.unseen_gain != null ? (v.results.unseen_gain >= 0 ? '+' : '') + v.results.unseen_gain.toFixed(1) + ' pts' : '–'}</td><td style="white-space:normal">${esc(v.reason)}</td></tr>`).join('')}</table></div>` : '<p class="m">The learning cycle runs once a week when the lab is installed.</p>'}</div>`;
+  return h;
+}
+
+/** Reports tab: daily / weekly / monthly review text + history of the accounts month by month. */
+let rp = 'weekly';
+async function renderReports() {
+  const el = $('reports'); if (el.dataset.at && el.dataset.p === rp && Date.now() - el.dataset.at < 300e3) return;
+  el.dataset.at = Date.now(); el.dataset.p = rp;
+  const d = await getDash(), H = ((d && d.reviews) || {}).history || {}, months = Object.keys(H).sort();
+  const avg = (mo, k) => { const v = Object.values(H[mo]).map((x) => x[k]).filter((x) => x != null); return v.length ? v.reduce((a, x) => a + x, 0) / v.length : NaN; };
+  let txt = ''; try { txt = await (await fetch('/api/review?p=' + rp)).text(); } catch (e) { txt = 'Not available.'; }
+  el.innerHTML = `<nav class="subtabs">${['daily', 'weekly', 'monthly'].map((p) => `<a data-p="${p}" class="${p === rp ? 'on' : ''}">${p[0].toUpperCase() + p.slice(1)} report</a>`).join('')}</nav>
+    <div class="card"><b>Historical comparison – average of all markets since each account started, month by month</b>${lines([['cone', COL.cone], ['brain', COL.brain], ['hold', COL.hold], ['index', COL.index]].map(([k, c]) => ({ name: k, color: c, pts: months.map((m) => [m, avg(m, k)]) })))}
+    ${legend([['Cone account', COL.cone], ['Brain account', COL.brain], ['Just holding all 25', COL.hold], ['Index', COL.index]])}</div>
+    <div class="card"><pre>${esc(txt)}</pre></div>`;
+  el.querySelectorAll('.subtabs a').forEach((a) => { a.onclick = () => { rp = a.dataset.p; renderReports(); }; });
+}
+
+/** System tab: live hardware use (measured only while this tab is open). */
+async function renderSystem() {
+  let x; try { x = await (await fetch('/api/hw')).json(); } catch (e) { return; }
+  const d = await getDash(), g = x.gpu, t = x.tasks, ram = (1 - x.ramFreeGb / x.ramTotalGb) * 100;
+  $('system').innerHTML = `<div class="tiles">
+    ${tile('CPU (whole PC)', f0(x.cpuPct), `${x.cpus} threads · Moli ${f0(x.procCpuPct)}${meter(x.cpuPct)}`)}
+    ${tile('RAM (whole PC)', f0(ram), `${(x.ramTotalGb - x.ramFreeGb).toFixed(1)} of ${x.ramTotalGb.toFixed(1)} GB · Moli ${x.procRssMb.toFixed(0)} MB${meter(ram)}`)}
+    ${tile('GPU', g ? f0(g.util) : 'not found', g ? `${esc(g.name)} · ${g.tempC}°C${meter(g.util)}` : 'NVIDIA driver not found – the CPU is used')}
+    ${tile('GPU memory', g ? `${(g.memUsedMb / 1024).toFixed(1)} GB` : '–', g ? `of ${(g.memTotalMb / 1024).toFixed(1)} GB${meter(g.memUsedMb / g.memTotalMb * 100)}` : '')}
+    ${tile('Disk', x.disk && x.disk.dataMb != null ? `${x.disk.dataMb.toFixed(0)} MB` : '–', x.disk && x.disk.freeGb != null ? `moli-data · ${x.disk.freeGb.toFixed(0)} GB free` : 'moli-data')}
+    ${tile('Running for', `${x.uptimeH.toFixed(1)} h`, d ? esc(d.mode) : '')}
+  </div>
+  <div class="card"><b>Resource profile</b><p class="explain">Your own work always comes first: training on the past and the research lab slow down or wait when other programs need the PC. The page and live market checks are never slowed.</p>
+    <div class="chips">${Object.entries(x.profiles || {}).map(([k, v]) => `<label style="${k === x.profile ? 'border-color:var(--clay);box-shadow:0 0 0 1px var(--clay) inset' : ''}" data-prof="${k}"><b>${esc(v.label)}</b> <span class="m">– ${esc(v.why)}</span></label>`).join('')}</div>
+    <p class="explain">Other programs are using about ${f0(x.governor && x.governor.otherCpu)} of the CPU → ${x.governor && x.governor.limit === 0 ? '<b>training waits</b>' : `up to ${x.governor ? x.governor.limit : '?'} training thread(s)`}${x.governor && x.governor.why ? ` (${esc(x.governor.why)})` : ''}.</p></div>
+  <div class="card"><b>Background work right now</b>
+    <div class="row"><span class="m">Main task</span><span>${esc(t.now || '–')}</span></div>
+    <div class="row"><span class="m">Training threads</span><span>${t.paused ? 'paused' : t.training ? `${t.trainingBusy} of ${t.trainingThreads} busy` : 'off'}</span></div>
+    <div class="row"><span class="m">Research lab (Python)</span><span>${t.lab ? esc(t.lab) + ' – running at low priority' : d && d.labInstalled ? 'idle' : 'not installed'}</span></div>
+    <div class="row"><span class="m">Compute device for ML</span><span>${d && d.compute ? `XGBoost on ${esc(d.compute.xgboost_device.toUpperCase())} – ${esc(d.compute.reason)}` : 'not benchmarked'}</span></div>
+    <p class="explain">CPU numbers are measured between two page refreshes (every 20 s); the GPU is checked every 30 s and the folder size every 10 minutes, so watching this costs almost nothing.</p></div>`;
+  document.querySelectorAll('#system [data-prof]').forEach((el) => { el.onclick = async () => { await control('profile:' + el.dataset.prof); dashAt = 0; renderSystem(); }; });
+}
 async function showTab() {
   const my = ++tabSeq;
-  for (const t of ['overview', 'markets', 'longterm', 'records']) $('tab_' + t).hidden = tab !== t;
-  if (tab === 'overview') { if (ov) renderOverview(); return; }
+  for (const t of ['overview', 'markets', 'intel', 'reports', 'longterm', 'system', 'records']) $('tab_' + t).hidden = tab !== t;
+  if (tab === 'overview') { if (ov) renderOverview(); renderHealth(); return; }
+  if (tab === 'intel') return renderIntel();
+  if (tab === 'reports') return renderReports();
+  if (tab === 'system') return renderSystem();
   if (tab === 'longterm') { if (!$('lt').dataset.done) { $('lt').dataset.done = 1; renderLongterm(); } return; }
   if (tab !== 'records') return;
   const rt = rtab, [file, title] = TEXT[rt]; let h = `<b>${esc(title)}</b><div style="margin-top:10px">`;
@@ -217,7 +337,7 @@ async function load() {
       <div class="row"><b>${esc(m.name)}</b><span class="pill ${st && st.open ? 'open' : ''}">${st ? (st.open ? 'OPEN – trading live' : 'closed') : '…'}</span></div>
       ${st && !st.open ? `<div class="m">${opensText(st)}</div>` : ''}
       ${s ? `<div class="row"><span class="m">Cone account</span><b class="${cls(s.cone / (s.capital || 1e6) - 1)}">${pct((s.cone / (s.capital || 1e6) - 1) * 100)}</b></div>
-      <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / (s.capital || 1e6) - 1)}">${pct((s.brain / (s.capital || 1e6) - 1) * 100)}</b></div>
+      <div class="row"><span class="m">Brain account</span><b class="${cls(s.brain / (s.brainCap || s.capital || 1e6) - 1)}">${pct((s.brain / (s.brainCap || s.capital || 1e6) - 1) * 100)}</b></div>
       ${s.hold != null ? `<div class="row"><span class="m">Just holding all 25</span><b class="${cls(s.hold)}">${pct(s.hold)}</b></div>` : ''}
       <div class="row"><span class="m">Index</span><b class="${cls(s.idx / s.idx0 - 1)}">${pct((s.idx / s.idx0 - 1) * 100)}</b></div>
       <div class="m">Last close ${esc(s.last)} · holding ${m.holding.length}${m.pending.length ? ` · next: ${esc(m.pending.slice(0, 4).join(', '))}${m.pending.length > 4 ? '…' : ''}` : ''}</div>`

@@ -2,7 +2,8 @@
 # Moli research lab setup (Mac/Linux). Optional: the trading program does NOT need this.
 # 1) records your current Python packages (backup)  2) makes an isolated .venv here (your Python is not touched)
 # 3) installs requirements.txt  4) checks the GPU  5) benchmarks CPU vs GPU and picks the faster one.
-# `./setup_lab.sh torch` also installs PyTorch (CUDA build only if the GPU check found a working driver).
+# With an NVIDIA GPU it offers PyTorch (CUDA 12) so the lab's sequence model runs on the graphics card.
+# `./setup_lab.sh torch` installs CPU-only PyTorch when there is no GPU.
 set -e
 cd "$(dirname "$0")"
 DATA="${MOLI_DATA:-../../moli-data}"; mkdir -p "$DATA/lab"
@@ -15,12 +16,12 @@ V=.venv/bin/python
 "$V" -m pip install --upgrade pip -q
 "$V" -m pip install -r requirements.txt -q
 "$V" gpu_check.py
-if [ "$1" = "torch" ]; then
-  if "$V" -c "import json,sys;sys.exit(0 if json.load(open('$DATA/lab/gpu_check.json'))['cuda_line_supported_by_driver']=='12' else 1)"; then
-    read -p "Install PyTorch with CUDA 12 (about 2.5 GB)? [y/N] " a; [ "$a" = "y" ] && "$V" -m pip install torch --index-url https://download.pytorch.org/whl/cu121
-  else
-    read -p "No CUDA-12 driver found. Install CPU-only PyTorch (about 200 MB)? [y/N] " a; [ "$a" = "y" ] && "$V" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-  fi
+CUDA12=$("$V" -c "import json;print(json.load(open('$DATA/lab/gpu_check.json'))['cuda_line_supported_by_driver']=='12')")
+if [ "$CUDA12" = "True" ] && ! "$V" -c "import torch" 2>/dev/null; then
+  read -p "NVIDIA GPU found. Install PyTorch with CUDA 12 (~2.5 GB) so the lab's sequence model can use it? [Y/n] " a
+  if [ "$a" != "n" ]; then "$V" -m pip install torch --index-url https://download.pytorch.org/whl/cu126 || "$V" -m pip install torch --index-url https://download.pytorch.org/whl/cu121; "$V" gpu_check.py; fi
+elif [ "$1" = "torch" ]; then
+  read -p "No CUDA-12 GPU driver found. Install CPU-only PyTorch (~200 MB)? [y/N] " a; [ "$a" = "y" ] && "$V" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
   "$V" gpu_check.py
 fi
 "$V" -m pip freeze > "$DATA/lab/env-lab.txt"

@@ -113,6 +113,7 @@ def main() -> dict:
     L += ["", "Next: run gpu_bench.py – the GPU is only used if it is measurably faster on this project's own work."]
     write_text("gpu_check.txt", "\n".join(L) + "\n")
     (LAB / "gpu_check.json").write_text(json.dumps(res, indent=1))
+    (LAB / "cuda12.flag").write_text(str(res["cuda_line_supported_by_driver"] == "12"))  # read by setup_lab.bat
     print("\n".join(L))
     return res
 

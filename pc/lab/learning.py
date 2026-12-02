@@ -12,7 +12,7 @@
  11 record    every decision and reason in moli-data/lab/rule_versions.json + learning_report.txt
 
 An accepted version is NOT applied automatically – the report says exactly what to change in pc/moli-pc.js, and you decide.
-Run:  pc\\lab\\.venv\\Scripts\\python pc\\lab\\learning.py      (first run ~5–15 min; later runs reuse cached predictions)
+Run:  pc\\lab\\.venv\\Scripts\\python pc\\lab\\learning.py      (first run ~20–40 min at low priority; later runs reuse cached predictions and take minutes)
 """
 from __future__ import annotations
 
@@ -54,6 +54,20 @@ def vid(params: dict) -> str:
 
 
 # ─────────────────────────────────────────── 1–4 collect, categorise, patterns ──────────────────────────────────────
+# warning signs the brain account remembers (app/web/engine.js FEATURES) in words
+SIGNS = {"market_down": "Buying while the whole market is in a downtrend", "extended": "Chasing a stretched price",
+         "low_volume": "Signal without volume confirmation", "high_vol": "Entering in a turbulent, high-volatility phase",
+         "below_200": "Buying a stock in its own long-term downtrend"}
+
+
+def categories(r) -> list[str]:
+    """Same as categories() in pc/review.js: the diagnosis for live losses, the warning signs for remembered ones."""
+    if r.get("account") == "brain-memory":
+        w = [x for x in ((r.get("details") or "").split(" with ") + [""])[1].split("+") if x and x != "no warning signs"]
+        return [SIGNS.get(k, k) for k in w] or ["No warning sign – a normal losing trade"]
+    return [x for x in (r.get("what_went_wrong") or "?").split("; ") if x]
+
+
 def mistakes_section():
     rows = read_tsv("mistakes.txt") + read_tsv("training_mistakes.txt")
     L = ["1-4  MISTAKES: what went wrong, and what keeps happening", ""]
@@ -61,17 +75,17 @@ def mistakes_section():
         return {}, L + ["  No mistakes recorded yet."]
     cats = {}
     for r in rows:
-        c = (r.get("what_went_wrong") or "?").strip() or "?"
         try:
             ret = float(r.get("return_pct") or "nan")
         except ValueError:
             ret = float("nan")
-        cats.setdefault(c, []).append((r.get("market", "?"), r.get("stock", "?"), ret))
-    L.append(f"  {len(rows):,} losing trades with a diagnosis (training_mistakes.txt is a sample).")
+        for c in categories(r):
+            cats.setdefault(c, []).append((r.get("market", "?"), r.get("stock", "?"), ret))
+    L.append(f"  {len(rows):,} losing trades (training_mistakes.txt is a sample; one trade can have several warning signs).")
     L.append(f"  {'category':42} {'count':>7} {'share':>7} {'avg loss':>9}")
     for c, v in sorted(cats.items(), key=lambda kv: -len(kv[1]))[:12]:
         rets = np.array([x[2] for x in v], float)
-        L.append(f"  {c[:42]:42} {len(v):7,} {len(v) / len(rows) * 100:6.1f}% {np.nanmean(rets):8.2f}%")
+        L.append(f"  {c[:42]:42} {len(v):7,} {len(v) / len(rows) * 100:6.1f}% {np.nanmean(rets):8.2f}%")  # share of losing trades
     rec = {}
     for c, v in cats.items():
         for mk, st, _ in v:
@@ -261,4 +275,9 @@ def main():
 
 
 if __name__ == "__main__":
+    import sys
+    from common import single_instance
+    if not single_instance("learning"):
+        print("learning.py is already running (moli-data/lab/.learning.lock) – not starting a second copy.")
+        sys.exit(4)
     main()

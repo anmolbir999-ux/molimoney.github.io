@@ -13,6 +13,7 @@ const E = require('../../app/web/engine.js');
 const [jobFile, outFile] = process.argv.slice(2);
 const job = JSON.parse(fs.readFileSync(jobFile, 'utf8'));
 const COST = 0.10, SLIP = 0.05, CONE_DAYS = 10;
+const r5 = (a) => a.slice(0, CONE_DAYS + 1).map((v) => +v.toPrecision(5)); // 5 digits is plenty, keeps the cache small
 const fileOf = (dir, sym) => path.join(dir, sym.replace(/[^A-Za-z0-9.^-]/g, '_') + '.json.gz');
 const readGz = (f) => JSON.parse(zlib.gunzipSync(fs.readFileSync(f)).toString('utf8'));
 fs.mkdirSync(job.predDir, { recursive: true });
@@ -29,8 +30,8 @@ function predsFor(sym, b, idx, dates) {
     if (cache[d] !== undefined) continue;
     const i = b.idx[d]; if (i === undefined || i < 260) { cache[d] = null; continue; }
     let P = null; try { P = E.predictAt(b, idx, d, { noTrend: true }); } catch (e) { P = null; }
-    cache[d] = !P ? null : { call: P.call && P.call.call, score: P.call ? P.call.score : null, slope: P.proj.slopePct, trend: (P.trend && P.trend.now) || '?',
-      lean: P.outlook.lean, lo: P.proj.loPath.slice(0, CONE_DAYS + 1), hi: P.proj.hiPath.slice(0, CONE_DAYS + 1), mid: P.proj.path.slice(0, CONE_DAYS + 1) };
+    cache[d] = !P ? null : { call: P.call && P.call.call, score: P.call ? P.call.score : null, trend: (P.trend && P.trend.now) || '?',
+      lean: P.outlook.lean, lo: r5(P.proj.loPath), hi: r5(P.proj.hiPath), mid: r5(P.proj.path), slope: +P.proj.slopePct.toPrecision(4) };
     added++;
   }
   if (added) fs.writeFileSync(f, zlib.gzipSync(JSON.stringify(cache)));

@@ -206,8 +206,10 @@ def scores(p, y, base):
             "logloss": float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))}
 
 
-def c3_ensemble(X, y, d, rng):
+def c3_ensemble(X, y, d, syms, rng, cache):
     notes = []
+    from deep import SequenceModel
+    seq = SequenceModel(cache, HORIZON, notes)
     years = sorted({s[:4] for s in d})
     # test years: the last four complete-label years (enough history before the first one)
     test_years = [yr for yr in years if (d < f"{yr}-01-01").sum() > 50_000][-4:]
@@ -229,7 +231,10 @@ def c3_ensemble(X, y, d, rng):
         for name, mk in builders.items():
             m = fit_xgb(X[tr], y[tr], notes) if mk == "xgb" else mk().fit(X[tr], y[tr])
             probs[name] = m.predict_proba(X[te])[:, 1]
-        probs["ENSEMBLE (average)"] = np.mean([probs[k] for k in builders], axis=0)
+        if seq.ok:  # the GPU model: same rows, same cut-off, same test year
+            probs["sequence net (GRU)"] = seq.probs(cut, yr, syms[te], d[te])
+        models = [k for k in probs]
+        probs["ENSEMBLE (average)"] = np.mean([probs[k] for k in models], axis=0)
         probs["base rate only"] = np.full(len(te), base)
         folds.append({"year": yr, "n_train": len(tr), "n_test": len(te), "base": base, "test_up": float(y[te].mean()),
                       "s": {k: scores(p, y[te], base) for k, p in probs.items()}, "probs": probs, "y": y[te], "d": d[te],
@@ -240,7 +245,7 @@ def c3_ensemble(X, y, d, rng):
     def mean_of(fs, k, metric):
         return float(np.mean([f["s"][k][metric] for f in fs]))
 
-    singles = [k for k in builders]
+    singles = [k for k in names if k not in ("ENSEMBLE (average)", "base rate only")]
     best_single = min(singles, key=lambda k: mean_of(sel, k, "brier"))
     ens = "ENSEMBLE (average)"
     keep = (mean_of(sel, ens, "brier") < mean_of(sel, best_single, "brier") and mean_of(sel, ens, "skill") > 0
@@ -248,7 +253,7 @@ def c3_ensemble(X, y, d, rng):
     chosen = ens if keep else best_single
     useful = final["s"][chosen]["skill"] > 0 and mean_of(sel, chosen, "skill") > 0
     L = ["C3  CAN MACHINE LEARNING PREDICT 'HIGHER IN 20 SESSIONS'?  (walk-forward, no peeking)", "",
-         f"  Data: {len(X):,} stock-days, 10 features ({', '.join(FEATURES)}).",
+         f"  Data: {len(X):,} stock-days, 10 features ({', '.join(FEATURES)})." + (f" Plus a GRU sequence network on the last 60 days, on the {seq.device.upper()} ({seq.secs:.0f} s)." if seq.ok else f" Sequence network (GPU): skipped – {seq.why}."),
          f"  Each test year is predicted by models trained only on data ending {GAP_DAYS} days before it. Fixed settings – nothing is tuned",
          f"  on the test years. Years {', '.join(f['year'] for f in sel)} choose the model; {final['year']} is a final check it never influenced.", "",
          f"  {'model':24} " + " ".join(f"{f['year']:>13}" for f in folds) + "   (Brier skill vs base rate · AUC)"]
@@ -446,9 +451,9 @@ def main():
         return
     regimes, L1 = c1_regimes(cache)
     _, L2 = c2_strategies(regimes)
-    X, y, d, _ = dataset(cache, HORIZON)
+    X, y, d, syms = dataset(cache, HORIZON)
     lab = np.isfinite(y)
-    ens, L3, notes = c3_ensemble(X[lab], y[lab].astype(int), d[lab], rng)
+    ens, L3, notes = c3_ensemble(X[lab], y[lab].astype(int), d[lab], syms[lab], rng, cache)
     drift, L4 = c4_drift(X, d, ens)
     cal, L5 = c5_calibration(ens, regimes)
     anomalies, L6 = c6_anomalies(cache)
@@ -464,14 +469,21 @@ def main():
     body += ["", f"Finished in {time.time() - t0:.0f} s."]
     text = "\n".join(head + body) + "\n"
     write_text("intelligence_report.txt", text, to_records=True)
-    summary = {"time": now(), "seconds": round(time.time() - t0), "regimes_today": {m: regime_on(rs, rs["d"][-1]) for m, rs in regimes.items()},
+    summary = {"time": now(), "seconds": round(time.time() - t0), "regimes_today": {m: {"regime": regime_on(rs, rs["d"][-1]), "date": str(rs["d"][-1]), "vol_pct": float(rs["volatility"][-1]),
+                                 "below_1y_high": float(rs["c"][-1] / rs["c"][-252:].max() - 1)} for m, rs in regimes.items()},
                "drift_psi": drift, "anomaly_symbols": len(anomalies),
                "model": None if not ens else {"chosen": ens["chosen"], "ensemble_kept": ens["keep"],
                                               "final_year": ens["final"]["year"], "final_scores": ens["final"]["s"][ens["chosen"]]},
-               "calibration": {k: {"ece": v["ece"], "brier": v["brier"]} for k, v in cal.items() if isinstance(v, dict)}}
+               "calibration": {k: {"ece": v["ece"], "brier": v["brier"], "bins": [[float(a), float(b), n] for a, b, n in v["bins"]]} for k, v in cal.items() if isinstance(v, dict)},
+               "cone_inside": cal.get("cone_inside")}
     (LAB / "intelligence.json").write_text(json.dumps(summary, indent=1, default=float))
     print(text)
 
 
 if __name__ == "__main__":
+    import sys
+    from common import single_instance
+    if not single_instance("intelligence"):
+        print("intelligence.py is already running (moli-data/lab/.intelligence.lock) – not starting a second copy.")
+        sys.exit(4)
     main()
