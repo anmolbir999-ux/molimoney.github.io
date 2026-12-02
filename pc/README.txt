@@ -40,8 +40,9 @@ WHAT IT DOES
   spreading across India + USA + Japan + Germany in rupees, (4) what 0.1–2% yearly fees cost over 10–20 years,
   (5) missing the best days, (6) 70% stocks / 30% gold rebalanced yearly. Index prices without dividends.
 - SPEED: training uses several CPU threads at once (an i5 10th gen with 8 threads gets 3 training threads; the main
-  thread keeps live trading and the page responsive). MOLI_WORKERS=n to change. The graphics card isn't used – these
-  calculations are small and sequential, the kind a GPU can't speed up; the browser already uses it to draw the page.
+  thread keeps live trading and the page responsive). MOLI_WORKERS=n to change. The trader itself stays on the CPU –
+  its calculations are small and sequential. The graphics card is used by the OPTIONAL research lab (pc/lab/, Python):
+  machine-learning models, and only if a benchmark on your PC shows it is really faster. See pc/lab/README.txt.
 - ALL OTHER TIME (nights, weekends, holidays): it trains on the past – a random 2-year window of a market's history,
   both accounts, no look-ahead – and everything it learns about cone setups is used by the live cone account.
 

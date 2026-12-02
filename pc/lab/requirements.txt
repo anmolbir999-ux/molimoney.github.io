@@ -1,0 +1,8 @@
+# Moli research lab (optional, Python). Installed into pc/lab/.venv by setup_lab.bat / setup_lab.sh –
+# never into your system Python. Why each package is here: see DEPENDENCIES.md.
+numpy>=1.26
+pandas>=2.1
+scikit-learn>=1.4
+xgboost>=2.0        # pip wheels include CUDA support: GPU works with just the NVIDIA driver (no CUDA toolkit install)
+# PyTorch is OPTIONAL and NOT installed by default (≈2.5 GB). `setup_lab.bat torch` installs it only after the GPU
+# check confirms a compatible driver, using the CUDA build that matches the driver.

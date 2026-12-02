@@ -1,0 +1,107 @@
+"""Part F – CPU vs GPU benchmark on the project's own work, and the decision which device the lab uses.
+
+Workload: the Part C prediction dataset (10 causal features per stock per day from the price cache, label = higher
+20 sessions later), at three sizes. XGBoost (hist) on CPU vs `device="cuda"`; a small PyTorch network too if torch is
+installed. The GPU is chosen only if it is at least 1.5× faster at the largest size AND ran without errors;
+otherwise the CPU (always the fallback). Result: moli-data/lab/gpu_benchmark.txt and compute.json.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import numpy as np
+
+from common import LAB, dataset, load_cache, now, write_text
+
+SPEEDUP_NEEDED = 1.5
+THREADS = int(os.environ.get("MOLI_LAB_THREADS", "4"))  # leave CPU for the trader, the browser and your other work
+
+
+def time_xgb(X, y, device: str) -> float:
+    import xgboost as xgb
+    m = xgb.XGBClassifier(n_estimators=300, max_depth=6, learning_rate=0.1, tree_method="hist", device=device, n_jobs=THREADS, verbosity=0)
+    t = time.perf_counter()
+    m.fit(X, y)
+    m.predict_proba(X[:20000])
+    return time.perf_counter() - t
+
+
+def time_torch(X, y, device: str) -> float:
+    import torch
+    torch.set_num_threads(THREADS)
+    Xt, yt = torch.tensor(X, dtype=torch.float32, device=device), torch.tensor(y, dtype=torch.float32, device=device)
+    net = torch.nn.Sequential(torch.nn.Linear(X.shape[1], 64), torch.nn.ReLU(), torch.nn.Linear(64, 64), torch.nn.ReLU(), torch.nn.Linear(64, 1)).to(device)
+    opt = torch.optim.Adam(net.parameters(), 1e-3)
+    loss = torch.nn.BCEWithLogitsLoss()
+    t = time.perf_counter()
+    for _ in range(5):
+        for i in range(0, len(Xt), 4096):
+            opt.zero_grad()
+            loss(net(Xt[i:i + 4096]).squeeze(1), yt[i:i + 4096]).backward()
+            opt.step()
+    if device == "cuda":
+        torch.cuda.synchronize()
+    return time.perf_counter() - t
+
+
+def main() -> dict:
+    check = {}
+    try:
+        check = json.loads((LAB / "gpu_check.json").read_text())
+    except Exception:
+        pass
+    X, y, _, _ = dataset(load_cache())
+    keep = np.isfinite(y)
+    X, y = X[keep].astype("float32"), y[keep].astype("int32")
+    if len(X) < 5000:
+        msg = f"Not enough cached price data yet ({len(X)} rows) – let the PC trainer run a few training jobs first."
+        write_text("gpu_benchmark.txt", msg + "\n")
+        print(msg)
+        return {}
+    rng = np.random.default_rng(1)
+    sizes = sorted({min(len(X), s) for s in (50_000, 200_000, len(X))})
+    rows, res = [], {"time": now(), "rows_available": int(len(X)), "xgboost": {}, "torch": {}}
+    xgb_gpu = (check.get("xgboost") or {}).get("gpu_ok", False)
+    torch_gpu = (check.get("torch") or {}).get("gpu_ok", False)
+    for n in sizes:
+        idx = rng.choice(len(X), n, replace=False)
+        cpu = time_xgb(X[idx], y[idx], "cpu")
+        gpu = None
+        if xgb_gpu:
+            try:
+                gpu = time_xgb(X[idx], y[idx], "cuda")
+            except Exception as e:  # out of VRAM or driver error: CPU fallback, and say so
+                rows.append(f"  XGBoost on GPU failed at {n:,} rows: {str(e).splitlines()[0][:160]}")
+        res["xgboost"][n] = {"cpu_s": round(cpu, 2), "gpu_s": round(gpu, 2) if gpu else None}
+        rows.append(f"  XGBoost, {n:>9,} rows: CPU {cpu:6.1f}s · GPU " + (f"{gpu:6.1f}s ({cpu / gpu:.1f}× faster)" if gpu else "not available"))
+        if torch_gpu or (check.get("torch") or {}).get("installed"):
+            try:
+                tc = time_torch(X[idx], y[idx], "cpu")
+                tg = time_torch(X[idx], y[idx], "cuda") if torch_gpu else None
+                res["torch"][n] = {"cpu_s": round(tc, 2), "gpu_s": round(tg, 2) if tg else None}
+                rows.append(f"  PyTorch,  {n:>9,} rows: CPU {tc:6.1f}s · GPU " + (f"{tg:6.1f}s ({tc / tg:.1f}× faster)" if tg else "not available"))
+            except Exception as e:
+                rows.append(f"  PyTorch test failed: {str(e).splitlines()[0][:160]}")
+    big = res["xgboost"][sizes[-1]]
+    use_xgb_gpu = bool(big["gpu_s"]) and big["cpu_s"] / big["gpu_s"] >= SPEEDUP_NEEDED
+    tb = res["torch"].get(sizes[-1]) or {}
+    use_torch_gpu = bool(tb.get("gpu_s")) and tb["cpu_s"] / tb["gpu_s"] >= SPEEDUP_NEEDED
+    comp = {"xgboost_device": "cuda" if use_xgb_gpu else "cpu", "torch_device": "cuda" if use_torch_gpu else "cpu", "decided": now(),
+            "reason": (f"GPU {big['cpu_s'] / big['gpu_s']:.1f}× faster at {sizes[-1]:,} rows" if use_xgb_gpu else
+                       "CPU: " + ("no working GPU" if not big["gpu_s"] else f"GPU only {big['cpu_s'] / big['gpu_s']:.1f}× faster (needs {SPEEDUP_NEEDED}×)")),
+            "threads": THREADS}
+    (LAB / "compute.json").write_text(json.dumps(comp, indent=1))
+    (LAB / "gpu_benchmark.json").write_text(json.dumps(res, indent=1))
+    L = [f"CPU vs GPU BENCHMARK – {res['time']} – this project's own prediction dataset ({len(X):,} rows)", *rows, "",
+         f"Decision: XGBoost on {comp['xgboost_device'].upper()}, PyTorch on {comp['torch_device'].upper()} – {comp['reason']}.",
+         "The CPU is always the fallback: if the GPU errors or runs out of memory, the lab switches to the CPU on its own.",
+         f"CPU threads used by the lab: {THREADS} (MOLI_LAB_THREADS) – the trading program and your other work keep the rest."]
+    write_text("gpu_benchmark.txt", "\n".join(L) + "\n", to_records=True)
+    print("\n".join(L))
+    return comp
+
+
+if __name__ == "__main__":
+    main()

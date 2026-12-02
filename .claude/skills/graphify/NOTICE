@@ -1,0 +1,2 @@
+graphify skill from github.com/Graphify-Labs/graphify v8 (graphifyy 0.9.123, Apache-2.0, see LICENSE). Copied unchanged from the zip the user provided on 2026-12-02.
+The skill needs the graphify CLI: uv tool install graphifyy (or pipx install graphifyy). The project map is in graphify-out/ (rebuild: graphify extract . --code-only && graphify cluster-only . && graphify export html).
