@@ -108,19 +108,41 @@ class DataChecks(unittest.TestCase):
 
 
 class Learning(unittest.TestCase):
-    def test_decision_rule_needs_dev_and_unseen_gains(self):
-        import learning as Lr
+    @staticmethod
+    def rows(train, valid, dd=0.0):
+        out = []
+        for s, gains in (("training", train), ("validation", valid)):
+            for g in gains:
+                out.append({"set": s, "res": {"production": {"ret": 10, "maxDd": -10}, "c": {"ret": 10 + g, "maxDd": -10 + (dd if s == "validation" else 0)}}})
+        return out
 
-        def rows(dev, new):
-            out = []
-            for s, gains in (("development", dev), ("unseen", new)):
-                for g in gains:
-                    out.append({"set": s, "res": {"production": {"ret": 10, "maxDd": -10}, "c": {"ret": 10 + g, "maxDd": -10}}})
-            return out
-        self.assertEqual(Lr.decide("c", rows([2, 2], [3, 3]))[0], "accepted")
-        self.assertEqual(Lr.decide("c", rows([-1, -1], [3, 3]))[0], "rejected")
-        self.assertEqual(Lr.decide("c", rows([2, 2], [0.5, 0.5]))[0], "rejected")
-        self.assertEqual(Lr.decide("c", rows([2, 2], [6, -1, -1]))[0], "rejected", "better in too few unseen windows")
+    def test_decision_needs_training_validation_and_the_luck_test(self):
+        import learning as Lr
+        R = self.rows
+        steady = [1.0, 1.2, 0.8, 1.1, 0.9, 1.3, 1.0, 0.7]
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], steady), tries=1)[0], "passed validation")
+        self.assertEqual(Lr.decide("c", R([-1, -1, -1], steady), tries=1)[0], "rejected", "worse on the training years")
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], [0.2] * 8), tries=1)[0], "rejected", "too small a gain")
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], [9, -1, -1, -1, 9, -1, -1, -1]), tries=1)[0], "rejected", "better in too few years")
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], steady, dd=-3), tries=1)[0], "rejected", "deeper falls")
+        noisy = [4, -2, 3, -1, 5, 1, -2, 3]  # +1.4 a year on average, better in 5 of 8 years: could be luck
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], noisy), tries=1)[0], "rejected")
+        mild = [2, 1, -0.5, 1.5, 1, 2, -0.2, 1.2]
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], mild), tries=1)[0], "passed validation")
+        self.assertEqual(Lr.decide("c", R([1, 1, 1], mild), tries=200)[0], "rejected", "stricter after many tried ideas")
+
+    def test_final_test_and_windows(self):
+        import learning as Lr
+        rows = [{"set": "final", "res": {"production": {"ret": 5}, "c": {"ret": 5 + g}}} for g in (1, -0.5, 2)]
+        self.assertEqual(Lr.final_verdict("c", rows)[0], "confirmed")
+        rows = [{"set": "final", "res": {"production": {"ret": 5}, "c": {"ret": 5 + g}}} for g in (-1, -0.5, 2)]
+        self.assertEqual(Lr.final_verdict("c", rows)[0], "failed final test")
+        d = [f"{y}-{m:02d}-{k:02d}" for y in range(2005, 2024) for m in range(1, 13) for k in range(1, 22)]
+        W = Lr.windows_for({"^X": {"d": d}}, [{"id": "x", "index": "^X"}])
+        sets = {w["from"][:4]: w["set"] for w in W}
+        self.assertNotIn("2005", sets)
+        self.assertEqual(sets["2014"], "training"); self.assertEqual(sets["2015"], "validation"); self.assertEqual(sets["2020"], "validation"); self.assertEqual(sets["2021"], "final")
+        self.assertTrue(all(w["to"][:4] == w["from"][:4] for w in W), "one calendar year each – windows never overlap")
 
     def test_mistake_categories_match_review_js(self):
         import learning as Lr

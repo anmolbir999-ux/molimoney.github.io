@@ -1396,7 +1396,9 @@
     const { F, s20, s50, s200: s200m } = signalMatrix(b);
     let trend = null;
     if (!opts.noTrend) { try { trend = trendForecast(b, opts.nifty); } catch (e) { trend = null; } }
-    else { // fast path: just the trend now (up / side / down) and how long it has lasted – no forecast model
+    // fast path: the trend now and how long it has lasted – no forecast model. opts.trendFallback (PC trader) also uses it
+    // when the forecast model can't be fitted (short histories), so live decisions never see '?' where backtests see the state
+    if (opts.noTrend || (opts.trendFallback && !trend)) {
       const tsd = trendStates(b.c, s50, s200m), L = tsd.length - 1;
       if (tsd[L]) { let age = 0; for (let k = L; k >= 0 && tsd[k] === tsd[L]; k--) age++; trend = { now: tsd[L], age, sl50: (s50[L] / s50[L - 20] - 1) * 100, fast: true }; }
     }
@@ -1434,6 +1436,47 @@
       levels: srLevels(b), proj: projection(b.c, 60, 10), trend,
       chart: { d: b.d.slice(n - K), o: sl(b.o), h: sl(b.h), l: sl(b.l), c: sl(b.c), s20: sl(s20), s50: sl(s50), v: b.v.slice(n - K), obv: ob.slice(n - K), marks }, call,
     };
+  }
+
+  /**
+   * The parts of predictAt(raw, nifty, d, { noTrend: true }) that trading decisions use – call, trend now, lean, cone
+   * and price – for MANY days of one stock in one pass. predictAt recomputes every indicator over the whole history for
+   * each day (O(n²) over a backtest); every indicator here is causal (its value on day i uses only days ≤ i), so it is
+   * computed once on the full series and read at each day, and the "what happened after this signal" statistics are
+   * running totals added in the same order as fwdStats. Results are IDENTICAL to predictAt (tested in pc/tests/run.js).
+   * Returns { date: { asOf, price, call: { call, score }, trend: { now } | null, outlook: { lean, p5, edge, n }, proj } | null }.
+   */
+  function predictSeries(raw, dates) {
+    const f = raw.c.map((c, i) => raw.ac[i] / c);
+    const b = { o: raw.o.map((x, i) => x * f[i]), h: raw.h.map((x, i) => x * f[i]), l: raw.l.map((x, i) => x * f[i]), c: raw.ac.slice(), v: raw.v, d: raw.d };
+    const N = b.c.length, H = 5, out = {};
+    const { F, s50, s200: s200m } = signalMatrix(b), tsd = trendStates(b.c, s50, s200m), sc = signalScore(b);
+    // running fwdStats(c, mask, 5) totals: cum[j] = over j' in [200, j]
+    const run = (mask) => {
+      const cn = new Float64Array(N), cu = new Float64Array(N), cs = new Float64Array(N); let n = 0, up = 0, sum = 0;
+      for (let j = 0; j < N; j++) { if (j >= 200 && j + H < N && (!mask || mask[j])) { const r = b.c[j + H] / b.c[j] - 1; n++; sum += r; if (r > 0) up++; } cn[j] = n; cu[j] = up; cs[j] = sum; }
+      return (len) => { const j = len - 1 - H; if (j < 200) return { n: 0, up: NaN }; return { n: cn[j], up: cn[j] ? cu[j] / cn[j] : NaN }; };
+    };
+    const base = run(null), sig = {}; for (const k in SIGNALS) sig[k] = run(F[k]);
+    const callOf = (x) => (x >= 4 ? 'buy' : x <= 1 ? 'sell' : 'hold'), at = new Map(b.d.map((d, i) => [d, i]));
+    for (const d of dates) {
+      let last = at.get(d);
+      if (last === undefined) { let k = N; while (k > 0 && b.d[k - 1] > d) k--; last = k - 1; } // like barsUpTo for a date without a bar
+      const n = last + 1; if (n < 260) { out[d] = null; continue; }
+      const base5 = base(n), usable = [];
+      for (const k in SIGNALS) if (F[k][last]) { const h5 = sig[k](n); if (h5.n >= 8) usable.push(h5); }
+      let p = base5.up, wsum = 0, acc = 0;
+      usable.forEach((h5) => { const w = Math.sqrt(h5.n); acc += w * (h5.up - base5.up); wsum += w; });
+      if (wsum) p = base5.up + acc / wsum;
+      const edge = (p - base5.up) * 100, nTot = usable.reduce((s2, x) => s2 + x.n, 0);
+      const lean = !usable.length || Math.abs(edge) < 3 || nTot < 20 ? 'none' : edge > 0 ? 'up' : 'down';
+      const strength = lean === 'none' ? 'no clear edge' : Math.abs(edge) >= 8 && nTot >= 60 ? 'moderate' : 'slight';
+      let trend = null;
+      if (tsd[last]) { let age = 0; for (let k = last; k >= 0 && tsd[k] === tsd[last]; k--) age++; trend = { now: tsd[last], age, sl50: (s50[last] / s50[last - 20] - 1) * 100, fast: true }; }
+      out[d] = { asOf: b.d[last], price: b.c[last], call: { score: sc[last], call: callOf(sc[last]) }, trend, outlook: { p5: p, edge, lean, strength, n: nTot },
+        proj: projection(b.c.slice(Math.max(0, n - 60), n), 60, 10) };
+    }
+    return out;
   }
 
   /** Bars up to and including `date` (no look-ahead). */
@@ -1476,7 +1519,7 @@
   const api = { cost, sma, ema, rsi, macd, atr, STRATEGIES, FEATURES, parseYahoo, prepare, newState, run,
     diagnose, stats, equity, blocked, sharpe, newTrader, onBar, niftyLookup, resolve, REVIEW_EVERY,
     BRAIN_DEFAULTS, brainParams, SPACE, describeParams, neighbours, makeOptimizer, makeEvolver, randomParams, evaluate, periodStats, applyParams, paramKey, normParams,
-    predict, SIGNALS, signalMatrix, fillNow, CONE_Z, NIFTY50, ROT_UNIVERSE, ROT_DEFAULTS, monteCarlo, taxRates, inNifty50, NIFTY50_HIST_END, newRot, rotRun, rotRank, trendForecast, trendStates, trendCalls, scoreCalls, predictAt, closesAfter, barsUpTo, _tf: { tfFeatures: (...a) => tfFeatures(...a), logitFit: (...a) => logitFit(...a) },
+    predict, predictSeries, SIGNALS, signalMatrix, fillNow, CONE_Z, NIFTY50, ROT_UNIVERSE, ROT_DEFAULTS, monteCarlo, taxRates, inNifty50, NIFTY50_HIST_END, newRot, rotRun, rotRank, trendForecast, trendStates, trendCalls, scoreCalls, predictAt, closesAfter, barsUpTo, _tf: { tfFeatures: (...a) => tfFeatures(...a), logitFit: (...a) => logitFit(...a) },
     migrate, pauseOn, isPaused, setPause, addTicker, removeTicker, QUICK, NORMAL, QUICK_PRESET, NORMAL_PRESET, BEAT_PRESET, allowedStrategies,
     begin, stepDays, skipTo, daysLeft, finish, newTraining, lessonsBefore, mistakesBefore, mergeMistakes, memBlock, teach, previewTeach, readBrain, importBrain, previewImport,
     adjustCapital, netCapital, cashTotal };

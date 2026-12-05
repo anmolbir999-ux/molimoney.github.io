@@ -49,11 +49,16 @@ WHAT THE LAB DOES (reports appear on the web page: Records -> Intelligence / Lea
     C5 calibration: when a model says 58%, how often did it happen? Plus how often the price cone held.
     C6 data problems in the price cache (bad ticks, unadjusted splits, gaps, frozen prices, symbols that stopped)
     -> moli-data/intelligence_report.txt, lab/model_registry.json (every model version + scores; never deployed)
-  learning.py  (Part D, first run 20-40 min at low priority, then minutes; runs by itself once a week)
+  learning.py  (Part D; a few minutes – predictions are made in one pass per stock and cached; runs once a week)
     mistakes by category and recurring ones -> ideas for rule changes -> each idea becomes a versioned candidate ->
-    tested against the current rules on the same past windows (before 2019 = development, 2019+ = unseen; ideas only
-    come from trades before 2019) -> accepted only if better on both, in most unseen windows, without deeper falls.
-    An accepted candidate is NOT applied by itself: the report says what to change and you decide.
+    tested with the trader's own account code (pc/cone.js) on one-year windows of three separate periods:
+      training 2006-2014 (ideas come only from trades that started here; must not be worse here)
+      validation 2015-2020 (the decision: better on average and in most years, no deeper falls, and a resampling
+        test that the gain is not luck – stricter the more ideas have been tried on these years)
+      final test 2021-now (sealed: run once, only for a candidate that passed validation)
+    -> "confirmed" only after all three. Nothing is applied by itself: the report says what to change and you decide.
+    All markets with cached prices are used (MOLI_LEARN_MARKETS=india,usa to limit; MOLI_LEARN_STOCKS=10 per market).
+    The report also has every market on its own (cone vs hold vs index, time in stocks, falls, trades).
     -> moli-data/learning_report.txt, lab/rule_versions.json (IDs, dates, dataset, parameters, results, reasons)
 
 UNDO
