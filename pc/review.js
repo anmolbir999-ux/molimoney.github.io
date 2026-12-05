@@ -2,7 +2,7 @@
 // No cloud API calls, no credentials: it reads moli-data/*.txt and the lab's JSON files and writes review_<period>.txt
 // plus review_<period>.json (used by the dashboard). Run by the trader every hour (cheap: a few files read once).
 'use strict';
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const E = require('../app/web/engine.js');
 
 /** The categories of one mistake line: the diagnosis for live brain losses, the warning signs for remembered ones. */
@@ -121,9 +121,9 @@ function buildReview(DATA, period, markets) {
   if (mr && mr.length) { const a = mr[mr.length - 1], fin = a.folds[a.folds.length - 1], s = fin.scores[a.chosen];
     L.push(`     ML lab model v${a.version} (${a.time}): ${a.chosen}, ${fin.year} AUC ${s.auc.toFixed(3)}, skill vs base rate ${(s.skill * 100).toFixed(1)}% – ${a.useful ? 'some skill' : 'no reliable skill'}; ensemble ${a.ensemble_kept ? 'kept' : 'rejected'}.`);
     if (mr.length > 1) { const b = mr[mr.length - 2], fb = b.folds[b.folds.length - 1].scores[b.chosen]; L.push(`     Previous model v${b.version}: AUC ${fb.auc.toFixed(3)} → change ${(s.auc - fb.auc >= 0 ? '+' : '') + (s.auc - fb.auc).toFixed(3)}.`); } }
-  if (rv && rv.versions && rv.versions.length) { const acc = rv.versions.filter((v) => v.decision === 'accepted' && !v.applied), rej = rv.versions.filter((v) => v.decision === 'rejected');
+  if (rv && rv.versions && rv.versions.length) { const acc = rv.versions.filter((v) => v.decision === 'confirmed' && !v.applied), rej = rv.versions.filter((v) => v.decision !== 'confirmed');
     J.ruleVersions = { tested: rv.versions.length, accepted: acc.map((v) => v.id), rejected: rej.length };
-    L.push(`     Rule versions tested: ${rv.versions.length} · accepted and waiting for you: ${acc.map((v) => v.id).join(', ') || 'none'} · rejected: ${rej.length}.`); }
+    L.push(`     Rule versions tested: ${rv.versions.length} · confirmed (training + validation + final test) and waiting for you: ${acc.map((v) => v.id).join(', ') || 'none'} · not confirmed: ${rej.length} (older 'accepted' ones used a weaker test).`); }
 
   // 11 suggested experiments (rules of thumb from what the records show)
   const S = [];
@@ -170,4 +170,63 @@ function writeReviews(DATA, markets) {
   return out;
 }
 
-module.exports = { categories, buildReview, writeReviews, maxDrawdown, monthlyHistory };
+/**
+ * Prediction accountability: accuracy of MATURED predictions only (each row of prediction_results.txt is written 20
+ * sessions after its prediction; unscored ones never enter these numbers – `pending` says how many are waiting).
+ * Separate tables for direction (call / lean / trend call at 5, 10 and 20 sessions, against the base rate), the price
+ * range (the 2-week cone), each market, each stock, and the market's own trend when the prediction was made.
+ * Returns the text (also written to prediction_accuracy.txt).
+ */
+function predictionAccuracy(DATA, pending = null) {
+  const L = [`MOLI PREDICTION ACCURACY – written ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+    'Only predictions whose 20 sessions have passed are scored. "Right" = the price moved the predicted way; "base rate" = how often the price',
+    'simply rose over the same horizon (a prediction is only useful if it beats that). Live = complete; training = a 10% sample of past-data predictions.',
+    pending != null ? `Waiting to be scored (not included anywhere below): ${pending} live predictions.` : ''];
+  const H = [5, 10, 20], r = (row, h) => num(row[`ret_${h}_pct`]), share = (a, f) => (a.length ? (a.filter(f).length / a.length) * 100 : null);
+  const p0 = (v) => (v == null ? '   –  ' : `${v.toFixed(1).padStart(5)}%`);
+  for (const [label, file] of [['LIVE', 'prediction_results.txt'], ['TRAINING (past data, no look-ahead)', 'training_predictions.txt']]) {
+    let rows = tsv(DATA, file);
+    // live results are complete: also count the ones archived when the file was rotated (or when its columns changed)
+    if (file === 'prediction_results.txt') for (const f of (() => { try { return fs.readdirSync(path.join(DATA, 'archive')); } catch (e) { return []; } })().filter((x) => x.startsWith('prediction_results-'))) {
+      try { const t = zlib.gunzipSync(fs.readFileSync(path.join(DATA, 'archive', f))).toString('utf8').split('\n'), h = t[0].split('\t');
+        for (const ln of t.slice(1)) if (ln) { const c = ln.split('\t'), o = {}; h.forEach((k, i) => { o[k] = c[i]; }); rows.push(o); } } catch (e) { /* unreadable archive */ }
+    }
+    rows = rows.filter((x) => x.ret_20_pct !== undefined && x.ret_20_pct !== '');
+    L.push('', `== ${label}: ${rows.length.toLocaleString('en')} scored predictions ==`);
+    if (!rows.length) { L.push('  none yet'); continue; }
+    // direction, by horizon
+    L.push('', '  DIRECTION                        n     right@5  right@10 right@20   (native horizon *)');
+    const base = H.map((h) => share(rows.filter((x) => r(x, h) != null), (x) => r(x, h) > 0));
+    L.push(`  ${'base rate: price rose'.padEnd(30)} ${String(rows.length).padStart(6)}  ${base.map(p0).join('   ')}`);
+    const dirs = [['Buy call', (x) => x.call === 'buy', 1, 20], ['Sell call', (x) => x.call === 'sell', -1, 20], ['Lean up', (x) => x.lean === 'up', 1, 5], ['Lean down', (x) => x.lean === 'down', -1, 5],
+      ['Trend call up', (x) => x.trend_call === 'up', 1, 20], ['Trend call down', (x) => x.trend_call === 'down', -1, 20]];
+    for (const [name, f, dir, nat] of dirs) {
+      const a = rows.filter(f); if (!a.length) continue;
+      L.push(`  ${name.padEnd(30)} ${String(a.length).padStart(6)}  ${H.map((h) => p0(share(a.filter((x) => r(x, h) != null), (x) => (dir > 0 ? r(x, h) > 0 : r(x, h) <= 0))) + (h === nat ? '*' : ' ')).join('  ')}`);
+    }
+    // price range
+    const err = rows.map((x) => num(x.cone_error_10_pct)).filter((x) => x != null);
+    L.push('', '  PRICE RANGE (the 2-week cone, meant to hold ~90%)',
+      `  held at session 10: ${p0(share(rows, (x) => x.inside_cone_at_10 === '1'))}   avg sessions inside: ${(sum(rows.map((x) => num(x.days_inside_cone_of_10) || 0)) / rows.length).toFixed(1)} of 10   ` +
+      `broke above: ${p0(share(rows, (x) => x.broke_above === '1'))}   broke below: ${p0(share(rows, (x) => x.broke_below === '1'))}` +
+      (err.length ? `   avg distance from the cone's middle at 10: ${(sum(err.map(Math.abs)) / err.length).toFixed(2)}% (${err.length} with a middle recorded)` : ''));
+    const table = (title, key, minN) => {
+      const g = {}; for (const x of rows) { const k = key(x); if (k) (g[k] = g[k] || []).push(x); }
+      const ks = Object.entries(g).filter(([, a]) => a.length >= minN).sort((a, b) => b[1].length - a[1].length);
+      if (!ks.length) return;
+      L.push('', `  ${title}`, `  ${''.padEnd(16)} ${'n'.padStart(6)}  Buy right@20  base@20  Buy edge  cone held@10`);
+      for (const [k, a] of ks.slice(0, 40)) {
+        const b = a.filter((x) => x.call === 'buy'), br = share(b, (x) => r(x, 20) > 0), bs = share(a, (x) => r(x, 20) > 0);
+        L.push(`  ${k.slice(0, 16).padEnd(16)} ${String(a.length).padStart(6)}  ${p0(br)} (${String(b.length).padStart(4)}) ${p0(bs)}  ${br == null ? '   –  ' : `${(br - bs >= 0 ? '+' : '') + (br - bs).toFixed(1)}`.padStart(6)}   ${p0(share(a, (x) => x.inside_cone_at_10 === '1'))}`);
+      }
+    };
+    table('BY MARKET', (x) => x.market, 1);
+    table('BY MARKET CONDITION (the index\'s own trend when predicted)', (x) => x.index_trend || null, 1);
+    table('BY STOCK (10+ scored)', (x) => `${x.stock}`, 10);
+  }
+  const text = L.filter((x) => x !== '').join('\n').replace(/\n== /g, '\n\n== ') + '\n';
+  fs.writeFileSync(path.join(DATA, 'prediction_accuracy.txt'), text);
+  return text;
+}
+
+module.exports = { categories, buildReview, writeReviews, maxDrawdown, monthlyHistory, predictionAccuracy };

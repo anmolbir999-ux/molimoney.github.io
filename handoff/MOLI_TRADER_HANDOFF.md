@@ -188,3 +188,27 @@ v1–v13 paper trading, brain, training, quick mode, Moli design, predictions, b
   - System tab: a "Use the GPU now" button (`POST /api/control {action:'gpu-now'}`; 409 with the reason when the lab or CUDA PyTorch is missing).
   - Tip on the page: Task Manager's GPU % shows the 3D engine by default, so CUDA work only appears under "Cuda" or "Compute_0".
   - Likely causes on the user's PC, in order: the lab was never set up (`setup_lab.bat` / Python missing); PyTorch is the CPU build; the driver is too old; or they were watching the 3D graph.
+- **Reliability upgrade (2026-12-05, `handoff/RELIABILITY_REPORT.md`):**
+  - **`pc/cone.js`** holds the cone account's rules (`RULES`, now with `coneLimit`, `lessons`, `sellOnTrendDown`, `minScore`, `skipRegimes`, `skipLeanDown`) and its money handling (`step`, `coneExit`, `buy`, `sell`, `dividend`, `simulate`, `lessonUpdate`, `signal`). Live trading (`dailyCycle`, `intraday`), training (`trainingJob`) and the rule tester (`rule-lab.js`) all use it. Before, there were three copies that had drifted apart.
+  - **Live = backtest:**
+    - Queued orders fill at the day's open, taken from the first 5-minute bar (the brain account too, via `fillNow`).
+    - The take-profit is a limit order at the top edge of that session's cone. It fills at the edge, or at the open if the stock opens above it. Live checks it against the day's high so far; backtests use the day's high.
+    - Dividends are credited once per ex-date (`H.dvd`).
+    - Live predictions use `trendFallback`, so the trend is never '?'.
+  - **`pc/metrics.js`** (`summary`, `holdAll`, `indexReturn`) gives one basis everywhere (`METRICS_BASIS = 'v2'`):
+    - Accounts and hold use total return; hold pays its buying cost.
+    - The index is price-only.
+    - Reported: exposure, turnover, annual return, average win and loss, profit factor, closed vs open P&L, costs and dividends.
+    - `training_runs.txt` has these columns. `stats.training[m][v2]` keeps new runs apart from old ones.
+  - **`E.predictSeries(raw, dates)`** (engine) gives exactly what `predictAt(..., {noTrend:true})` gives for many days in one pass: ~0.3 ms per day instead of ~60 ms. Tested on 1,995 real stock-days and in `pc/tests/run.js`.
+  - **`learning.py`, validation scheme 2:**
+    - One-year windows: training 2006–14, validation 2015–20, sealed final test 2021+.
+    - Validation decides. It needs a resampling "not luck" test at alpha 0.05 ÷ (ideas tried).
+    - The final test runs once, only for candidates that pass validation. Decision values: `confirmed`, `failed final test`, `passed validation`, `rejected`.
+    - It runs on all markets with cached prices.
+    - On the test data, R002 (hold 60) was re-tested and rejected.
+  - **`prediction_accuracy.txt`** (`review.js` `predictionAccuracy`, daily):
+    - Counts matured predictions only, against the base rate, at 5, 10 and 20 sessions; by market, stock and the index's own trend.
+    - Shows how many live predictions are still waiting.
+    - `prediction_results.txt` gained `cone_mid_10`, `cone_error_10_pct`, `stock_trend`, `index_trend` and `scored_on`.
+  - **Tests:** 13 Node + 13 Python.

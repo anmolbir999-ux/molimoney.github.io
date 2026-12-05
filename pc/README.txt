@@ -14,9 +14,11 @@ WHAT IT DOES
                          every stock's call, trend and 2-week cone; candlestick chart with the cone; trades
              Long-term – the long-term investing lab with graphs (see below)
              Records   – Journal, Mistakes, Lessons, Training runs, Report, Files (download any record file)
-- While a market is OPEN (it trades LIVE): every 10 minutes it gets live prices, fills waiting orders at the live
-  price, SELLS a held stock at the live price the moment it drops below its cone (or takes the profit above it), and
-  records where each price sits in the cone (inside / ABOVE / BELOW). Started in the middle of a session? It first
+- While a market is OPEN (it trades LIVE): every 10 minutes it gets live prices, fills waiting orders at TODAY'S OPEN
+  price (the price the backtests use), takes the profit when a held stock reaches the top edge of its cone (a resting
+  limit order: sold at that edge, or at the open if it opened above), and records where each price sits in the cone
+  (inside / ABOVE / BELOW). The cone account's rules live in pc/cone.js – the SAME code runs live, in training and in
+  the research lab's rule tester, so the backtests measure exactly the strategy that is paper-trading. Started in the middle of a session? It first
   does the setup for the last close, then trades live right away. Markets that are closed show when they open next.
   Nothing trades on weekends and exchange holidays – that's when it trains on the past.
 - After a market CLOSES: it runs two paper accounts for that market (1,000,000 of paper money each, in local currency):
@@ -27,14 +29,21 @@ WHAT IT DOES
     2. CONE account – trades the graph prediction cone + the Buy/Sell call:
          BUY  at the next open when the call is Buy (4–5 of 5 checks), the 2-week cone points up and the stock is
               NOT in a downtrend – unless that kind of setup has been learned to lose.
-         SELL when the price rises above the cone's upper edge (take the profit), when the trend turns down, or
-              after 40 sessions. (No stop-loss at the cone's lower edge any more: in your live records 12 of 16 trades
+         SELL when the price reaches the cone's upper edge (take the profit), when the trend turns down, or
+              after 40 sessions. Dividends of held stocks are paid into the account. (No stop-loss at the cone's lower edge any more: in your live records 12 of 16 trades
               were sold after one day because the day-1 cone is narrow; without that stop it did slightly better in tests.)
          (Changed after checking your records: selling on a Sell call lost −3.9% on average and holding up to 40
           sessions did best in tests – but NO version beat simply holding the same stocks, see below.)
     3. JUST HOLD ALL 25 – the benchmark: every stock bought equally on day one and never touched. If the two trading
        accounts can't beat this, the honest answer is that the trading isn't worth it.
-  It also makes a prediction for every stock (cone, call, lean, trend) and scores each one 20 sessions later.
+    HOW IT IS MEASURED (pc/metrics.js, the same everywhere since 2026-12-05): all three are TOTAL return (dividends
+    count), all pay 0.10% cost + 0.05% slippage per side (hold pays once, when buying), open positions count at the
+    last close. The index is a PRICE index (Yahoo has none with dividends), so it understates an index fund. Reports
+    also show how much of the time each account held stocks ("in stocks"), turnover, max fall, Sharpe, average win and
+    loss, profit factor, and closed vs still-open profit.
+  It also makes a prediction for every stock (cone, call, lean, trend, plus the market's own trend at that moment) and
+  scores each one only after 20 sessions have passed – prediction_accuracy.txt (daily) compares them with the base rate
+  by horizon (5/10/20 sessions), market, stock and market condition, and says how many are still waiting.
 - LONG-TERM INVESTING LAB (once a day, longterm_summary.txt + longterm_results.txt + the Long-term tab): what real
   history says about (1) SIP / spreading in vs a lump sum, (2) panic-selling after a 20% fall, (3) India alone vs
   spreading across India + USA + Japan + Germany in rupees, (4) what 0.1–2% yearly fees cost over 10–20 years,
@@ -71,11 +80,14 @@ opens in Notepad or Excel):
                              why it sold, the call, the cone at entry
   mistakes.txt               every losing trade (> 1% loss) with what went wrong, plus mistakes the brain noted
   predictions.txt            every prediction made at a close: cone (low / end / high after 10 sessions), call, lean, trend
-  prediction_results.txt     each prediction scored 20 sessions later: did the price stay in the cone, was the call right
+  prediction_results.txt     each prediction scored 20 sessions later: did the price stay in the cone, was the call right,
+                             how far from the cone's middle it ended, the stock's and the market's trend when predicted
+  prediction_accuracy.txt    daily: accuracy of matured predictions only, vs the base rate, by horizon / market / stock
   cone_live.txt              live prices vs the cone while markets are open
   equity.txt                 each account's value vs the index after every close
   lessons.txt                setups the cone account learned to skip (or started using again)
-  training_runs.txt          one line per training run: brain / cone / index return
+  training_runs.txt          one line per training run: brain / cone / hold / index return, time in stocks, max fall,
+                             Sharpe, turnover, average win/loss, open profit, costs, dividends (basis v2)
   training_summary.txt       per run: EVERY training trade and prediction summed up – by exit reason, by setup
                              (call score + cone + trend + lean), by prediction type, and how often the cone held
   training_trades.txt        a 10% sample of training trades (MOLI_TRAIN_SAMPLE=1 to keep all)
